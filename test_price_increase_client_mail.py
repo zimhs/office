@@ -1444,6 +1444,41 @@ def test_sent_letter_preview_fills_missing_prices_as_estimate():
     assert "단가 조정 내용" in pit._pi_price_preview_html(preview["items"], "")
 
 
+def test_hist_price_items_skips_sales_same_price():
+    import price_increase_tab as pit
+    from unittest.mock import patch
+
+    same = [
+        {
+            "선택": True,
+            "품목명": "O2 (kg, Bulk)",
+            "기존단가": 200.0,
+            "인상적용단가": 200.0,
+        }
+    ]
+    raised = [
+        {
+            "선택": True,
+            "품목명": "O2 (kg, Bulk)",
+            "기존단가": 200.0,
+            "인상적용단가": 230.0,
+        }
+    ]
+    assert pit._pi_items_have_raise(same) is False
+    assert pit._pi_items_have_raise(raised) is True
+    state = {pit._items_key("태성레이저(벌크)"): same}
+    with patch.object(pit.st, "session_state", state), patch.object(
+        pit, "load_hold_mail", return_value=[]
+    ):
+        assert pit._pi_hist_price_items("태성레이저(벌크)") == []
+    state[pit._items_key("태성레이저(벌크)")] = raised
+    with patch.object(pit.st, "session_state", state), patch.object(
+        pit, "load_hold_mail", return_value=[]
+    ):
+        got = pit._pi_hist_price_items("태성레이저(벌크)")
+    assert float(got[0]["인상적용단가"]) == 230.0
+
+
 def test_sent_letter_preview_keeps_stored_prices():
     import price_increase_tab as pit
 
