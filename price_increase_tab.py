@@ -2985,28 +2985,68 @@ def _pi_preview_has_price_items(items) -> bool:
     )
 
 
+def _pi_items_have_raise(items) -> bool:
+    """인상단가가 기존과 다른 행이 있으면 True. 매출 추정(동일 단가)과 구분한다."""
+    for it in items or []:
+        if not isinstance(it, dict):
+            continue
+        if not str(it.get("품목명") or "").strip():
+            continue
+        try:
+            old = float(it.get("기존단가") or 0)
+            new = float(it.get("인상적용단가") or 0)
+        except (TypeError, ValueError):
+            continue
+        if abs(new - old) > 1e-9:
+            return True
+    return False
+
+
 def _pi_hist_price_items(client: str) -> list[dict]:
-    """발송이력에 단가가 없을 때 참고용 표. 세션 인상단가 → 없으면 최근 매출 단가."""
+    """발송 로그에 단가가 없을 때만 쓴다.
+
+    보낸 인상단가와 같은 값만 허용한다.
+    - 세션에 인상≠기존으로 남아 있는 표
+    - 아직 남은 임시저장의 같은 거래처 표
+    매출 단가(기존=인상)로 채우지 않는다.
+    """
     who = str(client or "").strip()
     if not who:
         return []
+    want = _norm_name(who)
+
+    def _usable(raw) -> list[dict]:
+        if not isinstance(raw, list):
+            return []
+        rows = _selected_items(_normalize_items_selection(list(raw)))
+        if not _pi_preview_has_price_items(rows):
+            return []
+        if not _pi_items_have_raise(rows):
+            return []
+        return rows
+
     try:
         key = _items_key(who)
-        sess = st.session_state.get(key)
-        if isinstance(sess, list) and any(
-            str((it or {}).get("품목명") or "").strip()
-            for it in sess
-            if isinstance(it, dict)
-        ):
-            return _selected_items(_normalize_items_selection(list(sess)))
+        found = _usable(st.session_state.get(key))
+        if found:
+            return found
     except Exception:
         pass
     try:
-        sales_df = st.session_state.get("_pi_sales_df_cache")
-        if isinstance(sales_df, pd.DataFrame) and not sales_df.empty:
-            price_df = latest_unit_prices(sales_df, who)
-            if price_df is not None and not price_df.empty:
-                return _selected_items(_init_items_from_prices(who, price_df, 0.0))
+        for row in load_hold_mail():
+            if _norm_name(str(row.get("client") or "")) != want:
+                continue
+            kw = row.get("letter_kwargs")
+            if isinstance(kw, str) and kw.strip():
+                try:
+                    kw = json.loads(kw)
+                except Exception:
+                    kw = {}
+            if not isinstance(kw, dict):
+                continue
+            found = _usable(kw.get("items"))
+            if found:
+                return found
     except Exception:
         pass
     return []
@@ -3015,7 +3055,7 @@ def _pi_hist_price_items(client: str) -> list[dict]:
 def _pi_normalize_preview_items(
     preview: dict | None, *, client: str = ""
 ) -> dict | None:
-    """저장된 단가표를 쓰고, 없으면 거래처 단가로 참고 표시한다."""
+    """발송에 저장된 단가표를 쓰고, 없을 때만 같은 인상표가 남아 있으면 쓴다."""
     if not preview:
         return preview
     out = dict(preview)
@@ -3040,8 +3080,9 @@ def _pi_normalize_preview_items(
 def sent_letter_preview_fields(row) -> dict | None:
     """발송이력용 공문 미리보기.
 
-    단가표는 발송 로그 letter_kwargs.items 를 우선하고,
-    예전 로그(단가 미저장)는 거래처 단가로 참고 표시한다.
+    단가표는 발송 로그 letter_kwargs.items 를 우선한다.
+    예전 로그는 같은 인상표가 세션·임시저장에 남아 있을 때만 쓰고,
+    매출로 임의 채우지 않는다(보낸 인상단가와 달라짐).
     """
     client_hint = ""
     try:
@@ -3251,13 +3292,14 @@ def _render_pi_sent_history() -> None:
                 st.caption("이전 발송은 공문 원본이 없어 메일 본문으로 공문을 복원했습니다.")
             if preview.get("items_estimated"):
                 st.caption(
-                    "발송 당시 단가표 기록이 없어 현재 거래처 단가로 참고 표시합니다. "
-                    "보낸 공문 PDF와 다를 수 있습니다."
+                    "발송 로그에 단가가 없어, 같은 거래처의 저장된 인상표로 표시했습니다. "
+                    "보낸 PDF와 다르면 PDF를 기준으로 하세요."
                 )
             elif preview.get("items_missing"):
                 st.warning(
-                    "발송 당시 단가표가 기록되지 않았고, 거래처 단가도 찾지 못했습니다. "
-                    "이후 새로 보낸 메일부터는 보낸 단가 그대로 저장됩니다."
+                    "이 발송은 단가표가 로그에 없어 공문 단가를 복원할 수 없습니다. "
+                    "보낸 메일 첨부 PDF를 확인해 주세요. "
+                    "이후 새로 보낸 메일부터는 보낸 단가가 그대로 저장됩니다."
                 )
             try:
                 _render_pi_live_letter_page(
