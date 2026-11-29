@@ -1390,6 +1390,7 @@ def test_append_sent_log_keeps_letter_for_history():
 
 def test_sent_letter_preview_restores_from_mail_body():
     import price_increase_tab as pit
+    from unittest.mock import patch
 
     rec = {
         "client": "드림레이저",
@@ -1404,14 +1405,43 @@ def test_sent_letter_preview_restores_from_mail_body():
         "attach_letter": None,
         "letter_kwargs": None,
     }
-    preview = pit.sent_letter_preview_fields(rec)
+    with patch.object(pit, "_pi_hist_price_items", return_value=[]):
+        preview = pit.sent_letter_preview_fields(rec)
     assert preview is not None
     assert preview["title"] == "가스가격 조정의 건"
     assert "귀사의 일익" in preview["letter_body"]
     assert preview.get("from_mail_body") is True
-    # 예전 로그는 단가를 추측하지 않는다(보낸 표와 달라짐)
     assert preview.get("items_missing") is True
     assert preview.get("items") == []
+
+
+def test_sent_letter_preview_fills_missing_prices_as_estimate():
+    import price_increase_tab as pit
+    from unittest.mock import patch
+
+    rec = {
+        "client": "드림레이저",
+        "subject": "[신일가스] 가스가격 조정의 건",
+        "date": "2026-11-26",
+        "body": "1. 귀사의 일익 번창하심을 기원하며",
+        "attach_letter": None,
+        "letter_kwargs": None,
+    }
+    filled = [
+        {
+            "선택": True,
+            "품목명": "N2 (kg, Bulk)",
+            "기존단가": 170.0,
+            "인상적용단가": 200.0,
+        }
+    ]
+    with patch.object(pit, "_pi_hist_price_items", return_value=filled):
+        preview = pit.sent_letter_preview_fields(rec)
+    assert preview is not None
+    assert preview.get("items_missing") is False
+    assert preview.get("items_estimated") is True
+    assert float(preview["items"][0]["인상적용단가"]) == 200.0
+    assert "단가 조정 내용" in pit._pi_price_preview_html(preview["items"], "")
 
 
 def test_sent_letter_preview_keeps_stored_prices():
@@ -1440,6 +1470,7 @@ def test_sent_letter_preview_keeps_stored_prices():
     preview = pit.sent_letter_preview_fields(rec)
     assert preview is not None
     assert preview.get("items_missing") is False
+    assert preview.get("items_estimated") is False
     assert float(preview["items"][0]["기존단가"]) == 170.0
     assert float(preview["items"][0]["인상적용단가"]) == 200.0
     assert "단가 조정 내용" in pit._pi_price_preview_html(preview["items"], "")

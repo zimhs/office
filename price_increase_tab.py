@@ -2985,14 +2985,50 @@ def _pi_preview_has_price_items(items) -> bool:
     )
 
 
-def _pi_normalize_preview_items(preview: dict | None) -> dict | None:
-    """발송 당시 저장된 단가표만 정리한다. 매출 단가로 임의 채우지 않는다."""
+def _pi_hist_price_items(client: str) -> list[dict]:
+    """발송이력에 단가가 없을 때 참고용 표. 세션 인상단가 → 없으면 최근 매출 단가."""
+    who = str(client or "").strip()
+    if not who:
+        return []
+    try:
+        key = _items_key(who)
+        sess = st.session_state.get(key)
+        if isinstance(sess, list) and any(
+            str((it or {}).get("품목명") or "").strip()
+            for it in sess
+            if isinstance(it, dict)
+        ):
+            return _selected_items(_normalize_items_selection(list(sess)))
+    except Exception:
+        pass
+    try:
+        sales_df = st.session_state.get("_pi_sales_df_cache")
+        if isinstance(sales_df, pd.DataFrame) and not sales_df.empty:
+            price_df = latest_unit_prices(sales_df, who)
+            if price_df is not None and not price_df.empty:
+                return _selected_items(_init_items_from_prices(who, price_df, 0.0))
+    except Exception:
+        pass
+    return []
+
+
+def _pi_normalize_preview_items(
+    preview: dict | None, *, client: str = ""
+) -> dict | None:
+    """저장된 단가표를 쓰고, 없으면 거래처 단가로 참고 표시한다."""
     if not preview:
         return preview
     out = dict(preview)
     items = [dict(it) for it in (out.get("items") or []) if isinstance(it, dict)]
+    estimated = False
+    if not _pi_preview_has_price_items(items):
+        filled = _pi_hist_price_items(str(out.get("client") or client or ""))
+        if filled:
+            items = [dict(it) for it in filled]
+            estimated = True
     out["items"] = items
     out["items_missing"] = not _pi_preview_has_price_items(items)
+    out["items_estimated"] = bool(estimated and not out["items_missing"])
     kw = dict(out.get("letter_kwargs") or {})
     kw["items"] = items
     if not str(kw.get("effective") or "").strip() and str(out.get("effective_s") or "").strip():
@@ -3004,21 +3040,26 @@ def _pi_normalize_preview_items(preview: dict | None) -> dict | None:
 def sent_letter_preview_fields(row) -> dict | None:
     """발송이력용 공문 미리보기.
 
-    단가표는 발송 로그에 저장된 letter_kwargs.items 만 쓴다.
-    예전 로그(단가 미저장)는 본문만 복원하고 단가표는 비운다.
+    단가표는 발송 로그 letter_kwargs.items 를 우선하고,
+    예전 로그(단가 미저장)는 거래처 단가로 참고 표시한다.
     """
+    client_hint = ""
+    try:
+        client_hint = str((row or {}).get("client") or "").strip()
+    except Exception:
+        client_hint = ""
     preview = hold_letter_preview_fields(row)
     if preview is not None and str(preview.get("letter_body") or "").strip():
-        return _pi_normalize_preview_items(preview)
+        return _pi_normalize_preview_items(preview, client=client_hint)
     if row is None:
         return None
     try:
         data = dict(row) if not isinstance(row, dict) else row
     except Exception:
-        return _pi_normalize_preview_items(preview)
+        return _pi_normalize_preview_items(preview, client=client_hint)
     mail_body = _strip_mail_signature(_sent_log_body_text(data.get("body")))
     if not mail_body.strip():
-        return _pi_normalize_preview_items(preview)
+        return _pi_normalize_preview_items(preview, client=client_hint)
     client = str(data.get("client") or "").strip()
     title = _pi_hist_letter_title(str(data.get("subject") or ""))
     send_date = date.today()
@@ -3030,7 +3071,6 @@ def sent_letter_preview_fields(row) -> dict | None:
             pass
     paras = _body_text_to_paras(mail_body)
     letter_body = _letter_paras_to_body_text(paras) or mail_body
-    # 예전 로그에 단가가 없으면 추측하지 않는다(보낸 단가와 달라짐)
     items: list[dict] = []
     kw = {
         "client": client,
@@ -3053,7 +3093,8 @@ def sent_letter_preview_fields(row) -> dict | None:
             "items": items,
             "letter_kwargs": kw,
             "from_mail_body": True,
-        }
+        },
+        client=client,
     )
 
 
@@ -3208,10 +3249,14 @@ def _render_pi_sent_history() -> None:
         else:
             if preview.get("from_mail_body"):
                 st.caption("이전 발송은 공문 원본이 없어 메일 본문으로 공문을 복원했습니다.")
-            if preview.get("items_missing"):
+            if preview.get("items_estimated"):
+                st.caption(
+                    "발송 당시 단가표 기록이 없어 현재 거래처 단가로 참고 표시합니다. "
+                    "보낸 공문 PDF와 다를 수 있습니다."
+                )
+            elif preview.get("items_missing"):
                 st.warning(
-                    "발송 당시 단가표가 기록되지 않아 단가는 표시하지 않습니다. "
-                    "임의 단가로 채우면 메일로 보낸 표와 달라집니다. "
+                    "발송 당시 단가표가 기록되지 않았고, 거래처 단가도 찾지 못했습니다. "
                     "이후 새로 보낸 메일부터는 보낸 단가 그대로 저장됩니다."
                 )
             try:
