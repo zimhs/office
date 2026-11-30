@@ -10087,9 +10087,355 @@ def _industry_item_user_options(industry_name: str, clients) -> list[str]:
     return _industry_detail_client_options(industry_name, clients)
 
 
-@st.cache_data
-def cached_get_industry_pivot(data_df, industry_name, metric, all_months, years):
-    return _industry_pivot_compute(data_df, industry_name, metric, all_months, years)
+def _manual_industry_map_path() -> str:
+    return os.path.join(CACHE_DIR, "manual_industry_mapping.csv")
+
+
+def _manual_industry_map_cache_token():
+    """업종 수동매핑 CSV 변경 시 캐시 무효화 토큰."""
+    path = _manual_industry_map_path()
+    try:
+        st_info = os.stat(path)
+        return (int(st_info.st_mtime_ns), int(st_info.st_size))
+    except OSError:
+        return (0, 0)
+
+
+def _load_manual_industry_map() -> dict[str, str]:
+    """수동 업종 매핑 {거래처: 분류}. 미분류·빈값 제외."""
+    path = _manual_industry_map_path()
+    if not os.path.exists(path):
+        return {}
+    try:
+        manual_df = pd.read_csv(path, dtype=str)
+    except Exception:
+        return {}
+    if manual_df is None or manual_df.empty:
+        return {}
+    c_client = next((c for c in manual_df.columns if "거래처" in str(c) or "상호" in str(c)), None)
+    c_ind = next((c for c in manual_df.columns if "분류" in str(c) or "업종" in str(c)), None)
+    if not c_client or not c_ind:
+        return {}
+    out: dict[str, str] = {}
+    for _, mrow in manual_df.iterrows():
+        ck = _normalize_manual_client_key(mrow.get(c_client))
+        if ck is None:
+            continue
+        lab = _normalize_industry_label(mrow.get(c_ind))
+        if not lab or lab in ("미분류", "nan", "None", "NaN"):
+            continue
+        out[ck] = lab
+    return out
+
+
+def _merge_industry_dict_with_manual(ind_dict: dict | None, manual: dict | None = None) -> dict:
+    """업체대분류 + 수동 업종 지정 병합(수동이 우선)."""
+    out = dict(ind_dict or {})
+    for ck, lab in (manual if manual is not None else _load_manual_industry_map()).items():
+        norm = _normalize_industry_label(lab)
+        if norm and norm != "미분류":
+            out[ck] = norm
+    return out
+
+
+def _industry_choice_options(df=None, ind_dict: dict | None = None) -> list[str]:
+    """업종 지정 Selectbox용 선택지(미분류 제외)."""
+    base = {
+        "직납처",
+        "충전소",
+        "대리점",
+        "가스코아산",
+        "개인판매",
+        "기타",
+        "액메이커",
+        "용기검사",
+        "드라이아이스",
+        "거래종료",
+    }
+    if ind_dict:
+        for v in ind_dict.values():
+            lab = _normalize_industry_label(v)
+            if lab and lab != "미분류":
+                base.add(lab)
+    if df is not None and not getattr(df, "empty", True) and "업종" in df.columns:
+        for v in df["업종"].dropna().astype(str).unique():
+            lab = _normalize_industry_label(v)
+            if lab and lab != "미분류":
+                base.add(lab)
+    return sorted(base)
+
+
+def _upsert_industry_cache_rows(updates: dict[str, str], staff_hints: dict[str, str] | None = None) -> None:
+    """uploaded_cache/industry.csv 에 거래처 분류 upsert. 미분류면 행 제거."""
+    path = os.path.join(CACHE_DIR, "industry.csv")
+    cols = ["거래처", "분류", "영업담당자"]
+    prefer_crlf = False
+    if os.path.exists(path):
+        try:
+            raw = open(path, "rb").read()
+            prefer_crlf = b"\r\n" in raw
+            df = pd.read_csv(path, dtype=str)
+        except Exception:
+            df = pd.DataFrame(columns=cols)
+    else:
+        df = pd.DataFrame(columns=cols)
+    for c in cols:
+        if c not in df.columns:
+            df[c] = ""
+    staff_hints = staff_hints or {}
+    idx_by_client = {
+        str(r["거래처"]).strip(): i
+        for i, r in df.iterrows()
+        if str(r.get("거래처", "")).strip()
+    }
+    for client, label in (updates or {}).items():
+        ck = _normalize_manual_client_key(client)
+        if ck is None:
+            continue
+        lab = _normalize_industry_label(label)
+        if not lab or lab == "미분류":
+            if ck in idx_by_client:
+                df = df.drop(index=idx_by_client[ck])
+                idx_by_client.pop(ck, None)
+            continue
+        staff = str(staff_hints.get(ck) or "").strip()
+        if not staff or staff in ("미지정", "nan", "None", "NaN", "담당자없음"):
+            staff = "담당자없음"
+        if ck in idx_by_client:
+            i = idx_by_client[ck]
+            df.at[i, "분류"] = lab
+            cur_staff = str(df.at[i, "영업담당자"] or "").strip()
+            if (not cur_staff or cur_staff in ("담당자없음", "미지정", "nan")) and staff != "담당자없음":
+                df.at[i, "영업담당자"] = staff
+        else:
+            df = pd.concat(
+                [df, pd.DataFrame([{"거래처": ck, "분류": lab, "영업담당자": staff}])],
+                ignore_index=True,
+            )
+            idx_by_client[ck] = df.index[-1]
+    # BOM·CRLF 유지 (git diff 노이즈·기존 캐시 형식 보존)
+    csv_body = df.to_csv(index=False, lineterminator="\n")
+    if prefer_crlf:
+        csv_body = csv_body.replace("\n", "\r\n")
+    with open(path, "wb") as f:
+        f.write(b"\xef\xbb\xbf")
+        f.write(csv_body.encode("utf-8"))
+
+
+def _save_manual_industry_assignments(
+    updates: dict[str, str],
+    *,
+    staff_hints: dict[str, str] | None = None,
+) -> int:
+    """수동 업종 매핑 저장 + industry.csv 동기화. 변경 건수 반환."""
+    if not updates:
+        return 0
+    existing = _load_manual_industry_map()
+    changed = 0
+    for client, label in updates.items():
+        ck = _normalize_manual_client_key(client)
+        if ck is None:
+            continue
+        lab = _normalize_industry_label(label)
+        if not lab or lab == "미분류":
+            if ck in existing:
+                existing.pop(ck, None)
+                changed += 1
+            continue
+        if existing.get(ck) != lab:
+            changed += 1
+        existing[ck] = lab
+    path = _manual_industry_map_path()
+    save_df = pd.DataFrame(
+        [{"거래처": k, "분류": v} for k, v in sorted(existing.items())]
+    )
+    save_df.to_csv(path, index=False, encoding="utf-8-sig")
+    _upsert_industry_cache_rows(updates, staff_hints=staff_hints)
+    return changed
+
+
+def _render_industry_classification_editors(df_src, ind_dict: dict | None = None) -> None:
+    """업종 미분류·기존 지정 수정 UI (담당자 지정 expander와 동일 패턴)."""
+    if df_src is None or getattr(df_src, "empty", True) or "업종" not in df_src.columns:
+        return
+    if "거래처" not in df_src.columns:
+        return
+
+    industry_options = _industry_choice_options(df_src, ind_dict)
+    if not industry_options:
+        industry_options = ["직납처", "충전소", "대리점", "기타"]
+
+    staff_hints: dict[str, str] = {}
+    if "담당자" in df_src.columns:
+        for client, g in df_src.groupby("거래처", sort=False):
+            ck = _normalize_manual_client_key(client)
+            if ck is None:
+                continue
+            staffs = [
+                str(s).strip()
+                for s in g["담당자"].dropna().astype(str).tolist()
+                if str(s).strip() and str(s).strip() not in ("미지정", "담당자없음", "nan")
+            ]
+            if staffs:
+                staff_hints[ck] = staffs[-1]
+
+    with st.expander("⚠️ 업종 미분류 신규/누락 거래처 (직접 지정) 열기/닫기", expanded=True):
+        unassigned_df = df_src[df_src["업종"].astype(str).str.strip() == "미분류"]
+        if not unassigned_df.empty:
+            unassigned_df = unassigned_df[unassigned_df["거래처"].map(_is_mappable_client_name)]
+
+        if not unassigned_df.empty:
+            agg_kw: dict = {}
+            if "매출일_dt" in unassigned_df.columns:
+                agg_kw["최근매출일"] = ("매출일_dt", "max")
+            if "매출액" in unassigned_df.columns:
+                agg_kw["총매출액_만원"] = ("매출액", lambda x: float(sum(x)) / 10000.0)
+            if agg_kw:
+                unassigned_summary = unassigned_df.groupby("거래처").agg(**agg_kw).reset_index()
+            else:
+                unassigned_summary = (
+                    unassigned_df[["거래처"]].drop_duplicates().reset_index(drop=True)
+                )
+            if "총매출액_만원" in unassigned_summary.columns:
+                unassigned_summary = unassigned_summary.sort_values(
+                    by="총매출액_만원", ascending=False
+                )
+                unassigned_summary["총매출액_만원"] = _scale_sales_money(
+                    unassigned_summary["총매출액_만원"]
+                )
+            if "최근매출일" in unassigned_summary.columns:
+                unassigned_summary["최근매출일"] = pd.to_datetime(
+                    unassigned_summary["최근매출일"], errors="coerce"
+                ).dt.strftime("%Y-%m-%d")
+            unassigned_summary["업종지정"] = "미분류"
+
+            st.warning(
+                f"💡 업종 분류가 없는 거래처가 총 **{len(unassigned_summary)}곳** 있습니다. "
+                "표의 **'업종지정'** 열을 클릭해 분류를 고른 뒤 아래 저장 버튼을 누르세요. "
+                "저장되면 미분류에서 빠집니다."
+            )
+
+            col_cfg = {
+                "거래처": st.column_config.TextColumn("거래처", disabled=True),
+                "업종지정": st.column_config.SelectboxColumn(
+                    "🏭 업종 지정 (클릭하여 변경)",
+                    help="이 거래처의 업종(분류)을 선택하세요.",
+                    options=["미분류"] + industry_options,
+                    required=True,
+                ),
+            }
+            if "최근매출일" in unassigned_summary.columns:
+                col_cfg["최근매출일"] = st.column_config.TextColumn("최근매출일", disabled=True)
+            if "총매출액_만원" in unassigned_summary.columns:
+                col_cfg["총매출액_만원"] = st.column_config.NumberColumn(
+                    f"총매출액(만원, {_dash_vat_lbl()})", disabled=True, format="%d"
+                )
+
+            edited_unassigned = st.data_editor(
+                unassigned_summary,
+                column_config=col_cfg,
+                use_container_width=True,
+                hide_index=True,
+                height=min(360, 52 + 35 * max(len(unassigned_summary), 1)),
+                key="industry_unassigned_editor",
+            )
+
+            if st.button(
+                "💾 변경된 업종 저장 및 전체 대시보드 적용",
+                type="primary",
+                key="save_industry_unassigned_btn",
+            ):
+                changed_rows = edited_unassigned[
+                    edited_unassigned["업종지정"].astype(str).str.strip() != "미분류"
+                ]
+                if not changed_rows.empty:
+                    updates = {
+                        str(r["거래처"]).strip(): str(r["업종지정"]).strip()
+                        for _, r in changed_rows.iterrows()
+                    }
+                    _save_manual_industry_assignments(updates, staff_hints=staff_hints)
+                    st.success("✅ 업종 지정이 완료되었습니다! 대시보드를 새로고침합니다.")
+                    try:
+                        load_industry_file.clear()
+                        get_fast_processed_full_df.clear()
+                    except Exception:
+                        pass
+                    st.rerun()
+                else:
+                    st.warning("저장할 업종 지정이 없습니다.")
+        else:
+            st.success("🎉 모든 거래처에 업종이 완벽하게 지정되어 있습니다!")
+
+    with st.expander("🔄 이미 지정된 기존 거래처 업종 수정/강제 변경하기 열기/닫기"):
+        assigned_df = df_src[df_src["업종"].astype(str).str.strip() != "미분류"]
+        if not assigned_df.empty:
+            assigned_df = assigned_df[assigned_df["거래처"].map(_is_mappable_client_name)]
+        if not assigned_df.empty:
+            assigned_summary = assigned_df.groupby("거래처").agg(
+                현재업종=("업종", "first"),
+                **(
+                    {"최근매출일": ("매출일_dt", "max")}
+                    if "매출일_dt" in assigned_df.columns
+                    else {}
+                ),
+            ).reset_index()
+            assigned_summary["새업종변경"] = assigned_summary["현재업종"].map(
+                _normalize_industry_label
+            )
+            if "최근매출일" in assigned_summary.columns:
+                assigned_summary["최근매출일"] = pd.to_datetime(
+                    assigned_summary["최근매출일"], errors="coerce"
+                ).dt.strftime("%Y-%m-%d")
+
+            edit_options = industry_options + ["미분류"]
+            st.info("💡 잘못 지정된 거래처의 업종을 새롭게 변경할 수 있습니다. 미분류로 바꾸면 미분류 목록으로 돌아갑니다.")
+            col_cfg2 = {
+                "거래처": st.column_config.TextColumn("거래처", disabled=True),
+                "현재업종": st.column_config.TextColumn("현재 업종", disabled=True),
+                "새업종변경": st.column_config.SelectboxColumn(
+                    "🏭 새 업종으로 변경 (클릭)",
+                    options=edit_options,
+                    required=True,
+                ),
+            }
+            if "최근매출일" in assigned_summary.columns:
+                col_cfg2["최근매출일"] = st.column_config.TextColumn("최근매출일", disabled=True)
+
+            edited_assigned = st.data_editor(
+                assigned_summary,
+                column_config=col_cfg2,
+                use_container_width=True,
+                hide_index=True,
+                height=min(360, 52 + 35 * min(max(len(assigned_summary), 1), 12)),
+                key="industry_assigned_editor",
+            )
+
+            if st.button(
+                "💾 변경된 기존 거래처 업종 저장",
+                type="primary",
+                key="save_industry_assigned_btn",
+            ):
+                changed_assigned = edited_assigned[
+                    edited_assigned["새업종변경"].map(_normalize_industry_label)
+                    != edited_assigned["현재업종"].map(_normalize_industry_label)
+                ]
+                if not changed_assigned.empty:
+                    updates = {
+                        str(r["거래처"]).strip(): str(r["새업종변경"]).strip()
+                        for _, r in changed_assigned.iterrows()
+                    }
+                    _save_manual_industry_assignments(updates, staff_hints=staff_hints)
+                    st.success("✅ 업종 변경이 완료되었습니다! 대시보드를 새로고침합니다.")
+                    try:
+                        load_industry_file.clear()
+                        get_fast_processed_full_df.clear()
+                    except Exception:
+                        pass
+                    st.rerun()
+                else:
+                    st.warning("변경된 업종 지정이 없습니다.")
+        else:
+            st.info("지정된 업종 거래처가 없습니다.")
 
 
 def _tab3_pivots_compute(target_tab3_df, years, all_months):
@@ -16964,6 +17310,7 @@ elif addr_bytes:
 else:
     st.sidebar.caption("주소록 없음 · 사이드바에서 주소.csv 업로드/불러오기")
 industry_dict = load_industry_file(ind_bytes) if ind_bytes else {}
+industry_dict = _merge_industry_dict_with_manual(industry_dict)
 industry_staff_map = load_industry_staff_map(ind_bytes) if ind_bytes else {}
 debt_df = load_debt_file(debt_bytes) if debt_bytes else pd.DataFrame()
 if not debt_df.empty:
@@ -17026,7 +17373,7 @@ if st.session_state.pop("_dash_sales_cache_cleared", False):
 # 단 0.01초 만에 메모리에서 정제 완료된 데이터를 즉시 꺼내옴
 full_df = get_fast_processed_full_df(
     sales_file_meta,
-    _manual_staff_map_cache_token(),
+    (_manual_staff_map_cache_token(), _manual_industry_map_cache_token()),
     industry_dict,
     industry_staff_map,
 )
@@ -17673,6 +18020,12 @@ def _dash_filter_and_tabs_fragment() -> None:
                     )
 
                     if "업종" in df_base.columns:
+                        # 담당자 지정 UI와 동일 패턴 — 미분류 거래처를 표에서 골라 업종 지정
+                        _ind_editor_src = full_df if (full_df is not None and not full_df.empty) else df_base
+                        _render_industry_classification_editors(
+                            _ind_editor_src, ind_dict=industry_dict
+                        )
+
                         available_industries = sorted(list(df_base["업종"].unique()))
     
                         if len(available_industries) == 1 and available_industries[0] == "미분류":
