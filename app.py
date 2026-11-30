@@ -10069,6 +10069,24 @@ def _industry_detail_target_df(df_ind, industry_name: str, selected_client: str)
     return df_ind[df_ind["거래처"] == selected_client]
 
 
+def _industry_item_user_clients(df_scope, item_name: str) -> list[str]:
+    """범위 안에서 해당 품목을 쓰는 거래처 목록."""
+    if df_scope is None or getattr(df_scope, "empty", True):
+        return []
+    item = str(item_name or "").strip()
+    if not item or item == "없음" or "품목명" not in df_scope.columns:
+        return []
+    sub = df_scope[df_scope["품목명"].astype(str) == item]
+    if sub.empty or "거래처" not in sub.columns:
+        return []
+    return sorted({str(c).strip() for c in sub["거래처"].tolist() if str(c).strip()})
+
+
+def _industry_item_user_options(industry_name: str, clients) -> list[str]:
+    """품목 사용 거래처 스크롤. 맨 위는 업종(전체)."""
+    return _industry_detail_client_options(industry_name, clients)
+
+
 @st.cache_data
 def cached_get_industry_pivot(data_df, industry_name, metric, all_months, years):
     return _industry_pivot_compute(data_df, industry_name, metric, all_months, years)
@@ -17818,11 +17836,44 @@ def _dash_filter_and_tabs_fragment() -> None:
                                             horizontal=True,
                                             key="ind_sub_metric",
                                         )
-                
-                                    if sel_ind_client == ind_all_label:
-                                        st.caption(
-                                            f"📌 **{ind_all_label}** · 소속 거래처를 합산한 품목별 월 매출·출고량입니다."
+
+                                    # 거래처(전체)일 때만 · 고른 품목을 쓰는 거래처로 한 번 더 좁힌다.
+                                    sel_item_user = ind_all_label
+                                    if (
+                                        sel_ind_client == ind_all_label
+                                        and client_items
+                                        and str(sel_ind_item or "") not in ("", "없음")
+                                    ):
+                                        item_users = _industry_item_user_clients(
+                                            df_target_client, sel_ind_item
                                         )
+                                        item_user_opts = _industry_item_user_options(
+                                            selected_industry, item_users
+                                        )
+                                        sel_item_user = st.selectbox(
+                                            f"🏢 [{sel_ind_item}] 사용 거래처",
+                                            item_user_opts,
+                                            key="ind_item_user_sel",
+                                            help=(
+                                                f"'{ind_all_label}'일 때만 나옵니다. "
+                                                "이 품목을 쓰는 거래처만 보여 줍니다."
+                                            ),
+                                        )
+                                        if sel_item_user != ind_all_label:
+                                            df_target_client = df_target_client[
+                                                df_target_client["거래처"] == sel_item_user
+                                            ]
+
+                                    if sel_ind_client == ind_all_label:
+                                        if sel_item_user == ind_all_label:
+                                            st.caption(
+                                                f"📌 **{ind_all_label}** · 소속 거래처를 합산한 품목별 월 매출·출고량입니다."
+                                            )
+                                        else:
+                                            st.caption(
+                                                f"📌 **{ind_all_label}** → **{sel_item_user}** · "
+                                                f"품목 [{sel_ind_item}] 사용 거래처만 표시합니다."
+                                            )
                                     if client_items:
                                         sub_item_pivot = cached_get_item_pivot(
                                             df_target_client,

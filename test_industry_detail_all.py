@@ -29,3 +29,18 @@ def test_industry_detail_target_df_sums_all_when_전체():
     one = dash_app._industry_detail_target_df(df, "가스코아산", "가스코아산(ATS)")
     assert list(one["거래처"].unique()) == ["가스코아산(ATS)"]
     assert float(one["매출액"].sum()) == 150.0
+
+
+def test_industry_item_user_clients_depends_on_item():
+    df = pd.DataFrame(
+        {
+            "거래처": ["직납A", "직납B", "직납A", "직납C"],
+            "품목명": ["AR (kg, Bulk)", "N2 (kg, Bulk)", "AR (kg, Bulk)", "AR (kg, Bulk)"],
+            "매출액": [1, 2, 3, 4],
+        }
+    )
+    users = dash_app._industry_item_user_clients(df, "AR (kg, Bulk)")
+    assert users == ["직납A", "직납C"]
+    opts = dash_app._industry_item_user_options("직납처", users)
+    assert opts[0] == "직납처(전체)"
+    assert opts[1:] == ["직납A", "직납C"]
