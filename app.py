@@ -550,7 +550,8 @@ def inject_custom_css():
                 /* 기본 0 — JS가 fixed 직후 실측으로만 채움(사전 96/120이 이중 여백·출렁임 원인) */
                 height: var(--dashboard-fixed-bar-height, 0px) !important;
                 min-height: 0 !important;
-                max-height: none !important;
+                /* 간헐적 과대 스페이서(빈 화면) 상한 — 고정바 실측은 보통 100~160px */
+                max-height: 220px !important;
                 margin: 0 !important;
                 padding: 0 !important;
                 border: 0 !important;
@@ -560,6 +561,9 @@ def inject_custom_css():
                 pointer-events: none !important;
                 flex-shrink: 0 !important;
                 background: transparent !important;
+            }
+            html.dashboard-touch-mode #dashboard-sticky-spacer {
+                max-height: 280px !important;
             }
             /* spacer/필터 주변 Streamlit 래퍼 여백 제거 */
             [data-testid="stElementContainer"]:has(#dashboard-sticky-spacer),
@@ -768,6 +772,7 @@ def inject_custom_css():
             .dashboard-tabs-host-compact [role="tabpanel"][hidden],
             .dashboard-tabs-host-compact [role="tabpanel"][aria-hidden="true"] {
                 display: none !important;
+                visibility: hidden !important;
                 height: 0 !important;
                 min-height: 0 !important;
                 max-height: 0 !important;
@@ -775,6 +780,8 @@ def inject_custom_css():
                 padding: 0 !important;
                 margin: 0 !important;
                 border: 0 !important;
+                content-visibility: hidden !important;
+                pointer-events: none !important;
             }
 
             .dashboard-filter-sticky.dashboard-filter-sticky-with-tabs {
@@ -12940,7 +12947,7 @@ def inject_sticky_tabs_script():
     - 로컬·Cloud·iPad 공통: 프록시 탭바 없이 Streamlit 네이티브 탭만 유지
     """
     _cloud_sticky_js = "true" if _is_streamlit_cloud() else "false"
-    _sticky_py_ver = 106
+    _sticky_py_ver = 107
     components.html(
         """
         <script>
@@ -12982,8 +12989,8 @@ def inject_sticky_tabs_script():
             var PY_STICKY_VER = __PY_STICKY_INJECT_VER__;
             var SPACER_ID = 'dashboard-sticky-spacer';
             var SHIELD_ID = 'dashboard-top-shield';
-            var STICKY_SCRIPT_VER_MAC = 50; /* v50: 건강한 탭 이동은 고정바를 다시 끼우지 않음 */
-            var STICKY_SCRIPT_VER_IPAD = 71; /* v71: 건강한 탭 이동은 고정바를 다시 끼우지 않음 */
+            var STICKY_SCRIPT_VER_MAC = 51; /* v51: 과대 스페이서·빈 상단 여백 자동 보정 */
+            var STICKY_SCRIPT_VER_IPAD = 72; /* v72: 과대 스페이서·빈 상단 여백 자동 보정 */
             /* 배포 후에도 옛 parentWin 핸들러가 남지 않도록 Python inject ver로 Ready 무효화 */
             if (parentWin.__dashboardStickyPyVer !== PY_STICKY_VER) {
                 parentWin.__dashboardStickyMacReady = 0;
@@ -13029,12 +13036,23 @@ def inject_sticky_tabs_script():
             var lastGeoKey = '';
             /* 고정바 하단과 본문 사이 목표 간격 (~4mm) */
             var CONTENT_GAP_PX = 15; /* ~4mm. 로컬 수치 유지. Cloud도 같은 간격 */
+            function maxSpacerPx() {
+                try { if (isTouchPadEarly()) return 280; } catch (eMaxSp) {}
+                return 220;
+            }
+            function clampSpacerH(h) {
+                var n = Math.round(h || 0);
+                if (n < 0) n = 0;
+                var mx = maxSpacerPx();
+                if (n > mx) n = mx;
+                return n;
+            }
             function computeBarHeight(filterH, filterBox) {
                 var h = Math.max(48, Math.round(filterH || 0));
-                if (!cloudMode) return h;
+                if (!cloudMode) return clampSpacerH(h);
                 /* iPad Cloud: 맥북 Cloud 공식(bar.bottom-main.top)은 Safari에서
                    스페이서가 과대해짐. 필터 높이만 쓰고 closeIpadBarGap이 4mm로 맞춤. */
-                try { if (isTouchPadEarly()) return h; } catch (eIpadH) {}
+                try { if (isTouchPadEarly()) return clampSpacerH(h); } catch (eIpadH) {}
                 /* Cloud: 스페이서는 고정바 하단까지. 4mm는 탭패널 padding. 로컬은 위 return. */
                 try {
                     var box = filterBox || parentDoc.querySelector('.dashboard-filter-sticky');
@@ -13043,14 +13061,15 @@ def inject_sticky_tabs_script():
                         var mainEl = parentDoc.querySelector('section.main');
                         var mainTop = mainEl ? mainEl.getBoundingClientRect().top : 0;
                         var need = Math.round(bottom - mainTop);
-                        if (need > 48 && need < 420) h = Math.max(h, need);
+                        /* 420은 간헐적 빈 화면(과대 스페이서) 원인이라 상한을 낮춤 */
+                        if (need > 48 && need < maxSpacerPx()) h = Math.max(h, need);
                     } else {
                         h += Math.max(0, getTopOffsetMac());
                     }
                 } catch (eNeed) {
                     try { h += Math.max(0, getTopOffsetMac()); } catch (e2) {}
                 }
-                return h;
+                return clampSpacerH(h);
             }
             function collapseAround(el, depth) {
                 if (!el) return;
@@ -13073,11 +13092,13 @@ def inject_sticky_tabs_script():
             }
             function setSpacerHeightPx(spacer, barH) {
                 if (!spacer) return;
+                barH = clampSpacerH(barH);
+                var mx = maxSpacerPx();
                 try {
                     spacer.style.setProperty('display', 'block', 'important');
                     spacer.style.setProperty('height', barH + 'px', 'important');
                     spacer.style.setProperty('min-height', '0', 'important');
-                    spacer.style.setProperty('max-height', 'none', 'important');
+                    spacer.style.setProperty('max-height', mx + 'px', 'important');
                     spacer.style.setProperty('margin', '0', 'important');
                     spacer.style.setProperty('padding', '0', 'important');
                     spacer.style.setProperty('border', '0', 'important');
@@ -13085,6 +13106,7 @@ def inject_sticky_tabs_script():
                 } catch (eSp) {
                     spacer.style.height = barH + 'px';
                     spacer.style.minHeight = '0';
+                    spacer.style.maxHeight = mx + 'px';
                     spacer.style.display = 'block';
                 }
                 collapseAround(spacer, 5);
@@ -13093,6 +13115,71 @@ def inject_sticky_tabs_script():
                         '--dashboard-fixed-bar-height', barH + 'px'
                     );
                 } catch (eCss) {}
+            }
+            function healBlankTopGap(filterBox) {
+                /* 고정바는 위에 있는데 본문만 멀리 떨어지거나, 스페이서만 비정상적으로
+                   커져 상단이 텅 빈 흰 화면처럼 보이는 간헐 버그 보정. */
+                try {
+                    var scrollY = parentWin.scrollY || parentDoc.documentElement.scrollTop || 0;
+                    if (scrollY > 24) return;
+                    var spacer = parentDoc.getElementById(SPACER_ID);
+                    var box = filterBox || findFilterBox();
+                    var mx = maxSpacerPx();
+                    if (spacer) {
+                        var spH0 = Math.round(spacer.getBoundingClientRect().height) || lastH || 0;
+                        if (spH0 > mx) {
+                            setSpacerHeightPx(spacer, mx);
+                            lastH = mx;
+                            spacerFrozenH = mx;
+                        }
+                    }
+                    if (!box || !isElementFixed(box)) return;
+                    var br = box.getBoundingClientRect();
+                    if (br.width < 200 || br.height < 20) {
+                        try {
+                            var rect = getMainRect();
+                            if (rect && rect.width > 200) {
+                                box.style.setProperty('left', Math.round(rect.left) + 'px', 'important');
+                                box.style.setProperty('width', Math.round(rect.width) + 'px', 'important');
+                                box.style.setProperty('max-width', Math.round(rect.width) + 'px', 'important');
+                            }
+                            box.style.setProperty('opacity', '1', 'important');
+                            box.style.setProperty('visibility', 'visible', 'important');
+                            box.style.setProperty('display', 'block', 'important');
+                            box.style.setProperty('z-index', cloudMode ? '100' : '990', 'important');
+                            br = box.getBoundingClientRect();
+                        } catch (eVis) {}
+                    }
+                    if (br.height < 20 || br.width < 120) return;
+                    var host = findMainTabsHost();
+                    if (!host) return;
+                    var panel = host.querySelector('[role="tabpanel"]:not([hidden])');
+                    if (!panel) return;
+                    var target = panel;
+                    try {
+                        var el = firstCloudContentEl(panel);
+                        if (el) target = el;
+                    } catch (eT) {}
+                    var gap = Math.round(target.getBoundingClientRect().top - br.bottom);
+                    if (gap > CONTENT_GAP_PX + 24 && spacer) {
+                        var curH = Math.round(spacer.getBoundingClientRect().height) || lastH || 0;
+                        var nextH = clampSpacerH(curH - (gap - CONTENT_GAP_PX));
+                        if (nextH < 48) nextH = 48;
+                        if (Math.abs(nextH - curH) >= 2) {
+                            setSpacerHeightPx(spacer, nextH);
+                            lastH = nextH;
+                            spacerFrozenH = nextH;
+                        }
+                    }
+                    try {
+                        if (cloudMode) {
+                            try { if (isTouchPadEarly()) closeIpadBarGap(box); }
+                            catch (eIp) { pushCloudContentBelowBar(box); }
+                        } else {
+                            snapContentToBar(box);
+                        }
+                    } catch (eSnapH) {}
+                } catch (eHeal) {}
             }
             function tightenContentGap(filterBox) {
                 /* 스페이서는 고정바 실측 높이만. 클릭 후 scrollIntoView로
@@ -13246,7 +13333,7 @@ def inject_sticky_tabs_script():
                 var curH = Math.round(spacer.getBoundingClientRect().height) || lastH || 0;
                 var nextH = curH - extra;
                 if (nextH < 48) nextH = 48;
-                if (nextH > 420) nextH = 420;
+                if (nextH > maxSpacerPx()) nextH = maxSpacerPx();
                 if (Math.abs(nextH - curH) < 2) return;
                 setSpacerHeightPx(spacer, nextH);
                 lastH = nextH;
@@ -13322,6 +13409,7 @@ def inject_sticky_tabs_script():
                 setSpacerHeightPx(spacer, barH);
                 lastH = barH;
                 try { tightenContentGap(filterBox); } catch (eTg1) {}
+                try { healBlankTopGap(filterBox); } catch (eHeal0) {}
                 return lastH;
             }
             function isTouchPadEarly() {
@@ -14904,6 +14992,7 @@ def inject_sticky_tabs_script():
                 /* 로컬·Cloud 공통: 실측 스페이서 + 본문 틈 실측 제거 */
                 applySpacerForBar(filterBox, filterH, false);
                 try { snapContentToBar(filterBox); } catch (eSnapM) {}
+                try { healBlankTopGap(filterBox); } catch (eHealM) {}
                 if (mountedOk) {
                     parentWin.__dashboardStickyGeoFrozen = {
                         top: topMac, left: rectMac.left, width: rectMac.width
@@ -15186,7 +15275,10 @@ def inject_sticky_tabs_script():
                 /* Mac 전용 오리지널 환경 유지 (무손실 복원) */
                 var pollCount = 0;
     parentWin.__dashboardStickyBootInterval = setInterval(function() {
-                    if (!isFilterDropdownOpen()) syncFixedBar();
+                    if (!isFilterDropdownOpen()) {
+                        syncFixedBar();
+                        try { healBlankTopGap(findFilterBox()); } catch (eHealBoot) {}
+                    }
                     pollCount++;
                     if (pollCount > 18) {
                         clearInterval(parentWin.__dashboardStickyBootInterval);
