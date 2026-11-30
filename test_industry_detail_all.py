@@ -1,0 +1,31 @@
+"""업종 상세 파보기 — 업종(전체) 거래처 옵션."""
+from __future__ import annotations
+
+import pandas as pd
+
+import app as dash_app
+
+
+def test_industry_all_client_label_and_options():
+    assert dash_app._industry_all_client_label("가스코아산") == "가스코아산(전체)"
+    opts = dash_app._industry_detail_client_options(
+        "가스코아산", ["가스코아산(ATS)", "가스코아산(대창)", "가스코아산(ATS)"]
+    )
+    assert opts[0] == "가스코아산(전체)"
+    assert opts[1:] == ["가스코아산(ATS)", "가스코아산(대창)"]
+
+
+def test_industry_detail_target_df_sums_all_when_전체():
+    df = pd.DataFrame(
+        {
+            "거래처": ["가스코아산(ATS)", "가스코아산(대창)", "가스코아산(ATS)"],
+            "품목명": ["N2 (kg, Bulk)", "O2 (kg, Bulk)", "N2 (kg, Bulk)"],
+            "매출액": [100, 200, 50],
+            "출고량": [10, 20, 5],
+        }
+    )
+    all_df = dash_app._industry_detail_target_df(df, "가스코아산", "가스코아산(전체)")
+    assert len(all_df) == 3
+    one = dash_app._industry_detail_target_df(df, "가스코아산", "가스코아산(ATS)")
+    assert list(one["거래처"].unique()) == ["가스코아산(ATS)"]
+    assert float(one["매출액"].sum()) == 150.0
