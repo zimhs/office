@@ -10026,11 +10026,11 @@ def render_tab1_bulk4_item_panel():
 def _industry_pivot_compute(data_df, industry_name, metric, all_months, years):
     if data_df is None or data_df.empty:
         return pd.DataFrame(0, index=all_months, columns=[str(y) for y in years])
-        
+
     df_ind = data_df[data_df["업종"] == industry_name]
     if df_ind.empty:
         return pd.DataFrame(0, index=all_months, columns=[str(y) for y in years])
-        
+
     if metric == "매출액 (만원)":
         pvt = df_ind.pivot_table(index="월", columns="연도", values="매출액", aggfunc="sum").fillna(0) / 10000
     elif metric == "출고량":
@@ -10041,11 +10041,32 @@ def _industry_pivot_compute(data_df, industry_name, metric, all_months, years):
         pvt = (pvt_ind / pvt_total.replace(0, np.nan) * 100).fillna(0)
     else:
         pvt = pd.DataFrame(0, index=all_months, columns=[str(y) for y in years])
-        
+
     pvt = pvt.reindex(index=all_months, fill_value=0)
     all_yrs = [str(y) for y in years]
     pvt = pvt.reindex(columns=all_yrs, fill_value=0)
     return pvt
+
+
+def _industry_all_client_label(industry_name: str) -> str:
+    """업종 상세 파보기용 '업종(전체)' 라벨."""
+    return f"{str(industry_name or '').strip()}(전체)"
+
+
+def _industry_detail_client_options(industry_name: str, clients) -> list[str]:
+    """거래처 스크롤 맨 위에 업종(전체)를 둔다."""
+    label = _industry_all_client_label(industry_name)
+    names = sorted({str(c).strip() for c in (clients or []) if str(c).strip()})
+    return [label] + [n for n in names if n != label]
+
+
+def _industry_detail_target_df(df_ind, industry_name: str, selected_client: str):
+    """업종(전체)이면 소속 전체, 아니면 고른 거래처만."""
+    if df_ind is None or getattr(df_ind, "empty", True):
+        return df_ind
+    if str(selected_client or "").strip() == _industry_all_client_label(industry_name):
+        return df_ind
+    return df_ind[df_ind["거래처"] == selected_client]
 
 
 @st.cache_data
@@ -17765,20 +17786,51 @@ def _dash_filter_and_tabs_fragment() -> None:
                 
                                     st.markdown("<hr style='margin: 15px 0px; border-top: 1px dashed #E2E8F0;'>", unsafe_allow_html=True)
                 
-                                    ind_clients = sorted(df_ind_detail["거래처"].unique())
+                                    ind_clients = _industry_detail_client_options(
+                                        selected_industry, df_ind_detail["거래처"].unique()
+                                    )
+                                    ind_all_label = _industry_all_client_label(selected_industry)
                 
                                     c1, c2, c3 = st.columns([1, 1, 1])
                                     with c1:
-                                        sel_ind_client = st.selectbox(f"🏢 [{selected_industry}] 거래처 선택", ind_clients, key="ind_client_sel")
+                                        sel_ind_client = st.selectbox(
+                                            f"🏢 [{selected_industry}] 거래처 선택",
+                                            ind_clients,
+                                            key="ind_client_sel",
+                                            help=f"맨 위 '{ind_all_label}'을 고르면 이 업종 소속 전체를 합산합니다.",
+                                        )
+                                    df_target_client = _industry_detail_target_df(
+                                        df_ind_detail, selected_industry, sel_ind_client
+                                    )
                                     with c2:
-                                        client_items = sorted(df_ind_detail[df_ind_detail["거래처"] == sel_ind_client]["품목명"].unique())
-                                        sel_ind_item = st.selectbox("📦 품목 선택", client_items if client_items else ["없음"], key="ind_item_sel")
+                                        client_items = sorted(
+                                            df_target_client["품목명"].dropna().astype(str).unique()
+                                        ) if df_target_client is not None and not df_target_client.empty else []
+                                        sel_ind_item = st.selectbox(
+                                            "📦 품목 선택",
+                                            client_items if client_items else ["없음"],
+                                            key="ind_item_sel",
+                                        )
                                     with c3:
-                                        sel_ind_sub_metric = st.radio("📊 지표 선택", ["매출액 (만원)", "출고량", "총매출 대비 비중 (%)"], horizontal=True, key="ind_sub_metric")
+                                        sel_ind_sub_metric = st.radio(
+                                            "📊 지표 선택",
+                                            ["매출액 (만원)", "출고량", "총매출 대비 비중 (%)"],
+                                            horizontal=True,
+                                            key="ind_sub_metric",
+                                        )
                 
+                                    if sel_ind_client == ind_all_label:
+                                        st.caption(
+                                            f"📌 **{ind_all_label}** · 소속 거래처를 합산한 품목별 월 매출·출고량입니다."
+                                        )
                                     if client_items:
-                                        df_target_client = df_ind_detail[df_ind_detail["거래처"] == sel_ind_client]
-                                        sub_item_pivot = cached_get_item_pivot(df_target_client, sel_ind_item, sel_ind_sub_metric, all_months, years)
+                                        sub_item_pivot = cached_get_item_pivot(
+                                            df_target_client,
+                                            sel_ind_item,
+                                            sel_ind_sub_metric,
+                                            all_months,
+                                            years,
+                                        )
                                         if "매출액" in sel_ind_sub_metric:
                                             sub_item_pivot = _scale_sales_money(sub_item_pivot)
 
