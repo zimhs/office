@@ -44,3 +44,26 @@ def test_industry_item_user_clients_depends_on_item():
     opts = dash_app._industry_item_user_options("직납처", users)
     assert opts[0] == "직납처(전체)"
     assert opts[1:] == ["직납A", "직납C"]
+
+
+def test_industry_csv_maps_제이아이금속_to_직납처():
+    """AR Bulk 직납처 누락 방지 — 제이아이금속은 업체대분류에 직납처로 있어야 한다."""
+    from pathlib import Path
+
+    path = Path(__file__).resolve().parent / "uploaded_cache" / "industry.csv"
+    assert path.is_file(), f"missing {path}"
+    with path.open("rb") as f:
+        industry_dict = dash_app.load_industry_file(f.read())
+    assert industry_dict.get("제이아이금속") == "직납처"
+
+    # 직납처 범위에 제이아이금속 AR이 있으면 사용 거래처 목록에 포함
+    df = pd.DataFrame(
+        {
+            "거래처": ["라쿨 주식회사(구.신정우)", "제이아이금속", "케이디피주식회사(구.한국다이아몬드)"],
+            "품목명": ["AR (kg, Bulk)", "AR (kg, Bulk)", "N2 (kg, Bulk)"],
+            "업종": ["직납처", "직납처", "직납처"],
+        }
+    )
+    scope = df[df["업종"] == "직납처"]
+    users = dash_app._industry_item_user_clients(scope, "AR (kg, Bulk)")
+    assert "제이아이금속" in users
