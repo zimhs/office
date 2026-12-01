@@ -12947,7 +12947,7 @@ def inject_sticky_tabs_script():
     - 로컬·Cloud·iPad 공통: 프록시 탭바 없이 Streamlit 네이티브 탭만 유지
     """
     _cloud_sticky_js = "true" if _is_streamlit_cloud() else "false"
-    _sticky_py_ver = 107
+    _sticky_py_ver = 108
     components.html(
         """
         <script>
@@ -12989,8 +12989,8 @@ def inject_sticky_tabs_script():
             var PY_STICKY_VER = __PY_STICKY_INJECT_VER__;
             var SPACER_ID = 'dashboard-sticky-spacer';
             var SHIELD_ID = 'dashboard-top-shield';
-            var STICKY_SCRIPT_VER_MAC = 51; /* v51: 과대 스페이서·빈 상단 여백 자동 보정 */
-            var STICKY_SCRIPT_VER_IPAD = 72; /* v72: 과대 스페이서·빈 상단 여백 자동 보정 */
+            var STICKY_SCRIPT_VER_MAC = 52; /* v52: 스페이서 하한=고정바 실측, 본문 가림 보정 */
+            var STICKY_SCRIPT_VER_IPAD = 73; /* v73: 스페이서 하한=고정바 실측, 본문 가림 보정 */
             /* 배포 후에도 옛 parentWin 핸들러가 남지 않도록 Python inject ver로 Ready 무효화 */
             if (parentWin.__dashboardStickyPyVer !== PY_STICKY_VER) {
                 parentWin.__dashboardStickyMacReady = 0;
@@ -13117,8 +13117,12 @@ def inject_sticky_tabs_script():
                 } catch (eCss) {}
             }
             function healBlankTopGap(filterBox) {
-                /* 고정바는 위에 있는데 본문만 멀리 떨어지거나, 스페이서만 비정상적으로
-                   커져 상단이 텅 빈 흰 화면처럼 보이는 간헐 버그 보정. */
+                /* 고정바↔본문 간격 보정.
+                   - 스페이서가 비정상적으로 커져 상단이 텅 비면 줄인다.
+                   - 다만 스페이서는 고정바 실측 높이 미만으로 줄이지 않는다
+                     (줄이면 고정바가 제목·본문을 가림).
+                   - 본문이 고정바 아래로 들어가면 스페이서를 키우고
+                     host 음수 margin(당김)을 푼다. */
                 try {
                     var scrollY = parentWin.scrollY || parentDoc.documentElement.scrollTop || 0;
                     if (scrollY > 24) return;
@@ -13151,6 +13155,7 @@ def inject_sticky_tabs_script():
                         } catch (eVis) {}
                     }
                     if (br.height < 20 || br.width < 120) return;
+                    var barMinH = Math.max(48, Math.round(br.height) || 0);
                     var host = findMainTabsHost();
                     if (!host) return;
                     var panel = host.querySelector('[role="tabpanel"]:not([hidden])');
@@ -13161,9 +13166,22 @@ def inject_sticky_tabs_script():
                         if (el) target = el;
                     } catch (eT) {}
                     var gap = Math.round(target.getBoundingClientRect().top - br.bottom);
-                    if (gap > CONTENT_GAP_PX + 24 && spacer) {
+                    /* 가림: 예전에 당긴 음수 margin이 남아 있으면 먼저 해제 */
+                    if (gap < CONTENT_GAP_PX - 2) {
+                        try {
+                            var curM = parseFloat(host.style.marginTop) || 0;
+                            if (curM < -1) {
+                                host.style.setProperty('margin-top', '0', 'important');
+                                parentWin.__dashboardContentSnapOk = false;
+                                gap = Math.round(target.getBoundingClientRect().top - br.bottom);
+                            }
+                        } catch (eMclr) {}
+                    }
+                    if (spacer && (gap > CONTENT_GAP_PX + 24 || gap < CONTENT_GAP_PX - 2)) {
                         var curH = Math.round(spacer.getBoundingClientRect().height) || lastH || 0;
                         var nextH = clampSpacerH(curH - (gap - CONTENT_GAP_PX));
+                        /* 축소 시에도 고정바 실측 높이 미만으로 내려가지 않음 */
+                        if (nextH < barMinH) nextH = clampSpacerH(barMinH);
                         if (nextH < 48) nextH = 48;
                         if (Math.abs(nextH - curH) >= 2) {
                             setSpacerHeightPx(spacer, nextH);
@@ -13325,13 +13343,14 @@ def inject_sticky_tabs_script():
                     var el = firstCloudContentEl(panel);
                     if (el) target = el;
                 } catch (eT) {}
-                var gap = Math.round(
-                    target.getBoundingClientRect().top - filterBox.getBoundingClientRect().bottom
-                );
+                var barRect = filterBox.getBoundingClientRect();
+                var barMinH = Math.max(48, Math.round(barRect.height) || 0);
+                var gap = Math.round(target.getBoundingClientRect().top - barRect.bottom);
                 var extra = gap - CONTENT_GAP_PX;
                 if (Math.abs(extra) <= 3) return;
                 var curH = Math.round(spacer.getBoundingClientRect().height) || lastH || 0;
                 var nextH = curH - extra;
+                if (nextH < barMinH) nextH = barMinH;
                 if (nextH < 48) nextH = 48;
                 if (nextH > maxSpacerPx()) nextH = maxSpacerPx();
                 if (Math.abs(nextH - curH) < 2) return;
@@ -13361,11 +13380,30 @@ def inject_sticky_tabs_script():
                 if (!host) return;
                 var panel = host.querySelector('[role="tabpanel"]:not([hidden])');
                 if (!panel) return;
-                var gap = Math.round(
-                    panel.getBoundingClientRect().top - filterBox.getBoundingClientRect().bottom
-                );
+                var barRect = filterBox.getBoundingClientRect();
+                var gap = Math.round(panel.getBoundingClientRect().top - barRect.bottom);
                 var extra = gap - CONTENT_GAP_PX;
                 var cur = parseFloat(host.style.marginTop) || 0;
+                /* 본문이 고정바에 가리면: 당김 해제 + 스페이서를 고정바 높이 이상으로 */
+                if (extra < -4) {
+                    if (cur < -1) {
+                        host.style.setProperty('margin-top', '0', 'important');
+                        cur = 0;
+                    }
+                    var spacerOv = parentDoc.getElementById(SPACER_ID);
+                    if (spacerOv) {
+                        var barMinH = Math.max(48, Math.round(barRect.height) || 0);
+                        var curH = Math.round(spacerOv.getBoundingClientRect().height) || lastH || 0;
+                        var nextH = clampSpacerH(Math.max(barMinH, curH - extra));
+                        if (Math.abs(nextH - curH) >= 2) {
+                            setSpacerHeightPx(spacerOv, nextH);
+                            lastH = nextH;
+                            spacerFrozenH = nextH;
+                        }
+                    }
+                    parentWin.__dashboardContentSnapOk = false;
+                    return;
+                }
                 if (Math.abs(extra) <= 4) {
                     parentWin.__dashboardContentSnapOk = true;
                     return;
