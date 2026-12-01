@@ -10261,6 +10261,88 @@ def _save_manual_industry_assignments(
     return changed
 
 
+def _industry_gap_name_mismatch_rows(df_src, ind_dict: dict | None) -> pd.DataFrame:
+    """매출 표시명은 미분류인데, 거래처_원본(또는 정규화명)은 업종 매핑된 누락 의심 행."""
+    if df_src is None or getattr(df_src, "empty", True) or not ind_dict:
+        return pd.DataFrame()
+    if "거래처" not in df_src.columns or "업종" not in df_src.columns:
+        return pd.DataFrame()
+    miss = df_src[df_src["업종"].astype(str).str.strip() == "미분류"].copy()
+    if miss.empty:
+        return pd.DataFrame()
+    mapped_lab = []
+    map_key = []
+    for _, r in miss.iterrows():
+        keys = []
+        disp = str(r.get("거래처") or "").strip()
+        if disp:
+            keys.append(disp)
+        if "거래처_원본" in miss.columns:
+            raw = str(r.get("거래처_원본") or "").strip()
+            if raw and raw not in keys:
+                keys.append(raw)
+        hit_k, hit_v = "", ""
+        for k in keys:
+            lab = _normalize_industry_label(ind_dict.get(k))
+            if lab and lab != "미분류":
+                hit_k, hit_v = k, lab
+                break
+        map_key.append(hit_k)
+        mapped_lab.append(hit_v)
+    miss = miss.copy()
+    miss["_매핑키"] = map_key
+    miss["_매핑업종"] = mapped_lab
+    miss = miss[miss["_매핑업종"].astype(str).str.strip() != ""]
+    if miss.empty:
+        return pd.DataFrame()
+    agg_kw: dict = {"매핑업종": ("_매핑업종", "first"), "매핑키": ("_매핑키", "first")}
+    if "매출일_dt" in miss.columns:
+        agg_kw["최근매출일"] = ("매출일_dt", "max")
+    if "매출액" in miss.columns:
+        agg_kw["총매출액_만원"] = ("매출액", lambda x: float(sum(x)) / 10000.0)
+    out = miss.groupby("거래처", sort=False).agg(**agg_kw).reset_index()
+    if "총매출액_만원" in out.columns:
+        out = out.sort_values(by="총매출액_만원", ascending=False)
+        out["총매출액_만원"] = _scale_sales_money(out["총매출액_만원"])
+    if "최근매출일" in out.columns:
+        out["최근매출일"] = pd.to_datetime(out["최근매출일"], errors="coerce").dt.strftime("%Y-%m-%d")
+    out["업종지정"] = out["매핑업종"].map(_normalize_industry_label)
+    return out.reset_index(drop=True)
+
+
+def _industry_mapped_without_sales(df_src, ind_dict: dict | None) -> pd.DataFrame:
+    """업종 CSV/수동매핑엔 있으나 매출 데이터에 거래처(또는 원본) 키가 없는 목록."""
+    if not ind_dict:
+        return pd.DataFrame()
+    sales_keys: set[str] = set()
+    if df_src is not None and not getattr(df_src, "empty", True) and "거래처" in df_src.columns:
+        sales_keys |= {
+            str(c).strip()
+            for c in df_src["거래처"].tolist()
+            if str(c).strip() and _is_mappable_client_name(c)
+        }
+        if "거래처_원본" in df_src.columns:
+            sales_keys |= {
+                str(c).strip()
+                for c in df_src["거래처_원본"].tolist()
+                if str(c).strip() and _is_mappable_client_name(c)
+            }
+    rows = []
+    for ck, lab in ind_dict.items():
+        name = str(ck or "").strip()
+        norm = _normalize_industry_label(lab)
+        if not name or not norm or norm == "미분류":
+            continue
+        if name.startswith(("z", "Z")):
+            continue
+        if name in sales_keys:
+            continue
+        rows.append({"거래처": name, "매핑업종": norm, "업종지정": norm})
+    if not rows:
+        return pd.DataFrame()
+    return pd.DataFrame(rows).sort_values(by=["매핑업종", "거래처"]).reset_index(drop=True)
+
+
 def _render_industry_classification_editors(df_src, ind_dict: dict | None = None) -> None:
     """업종 미분류·기존 지정 수정 UI (담당자 지정 expander와 동일 패턴)."""
     if df_src is None or getattr(df_src, "empty", True) or "업종" not in df_src.columns:
@@ -10460,6 +10542,101 @@ def _render_industry_classification_editors(df_src, ind_dict: dict | None = None
                     st.warning("변경된 업종 지정이 없습니다.")
         else:
             st.info("지정된 업종 거래처가 없습니다.")
+
+    with st.expander("🔎 업종 미반영·누락 의심 거래처 (점검/보정) 열기/닫기", expanded=False):
+        st.info(
+            "업종 CSV·수동매핑과 매출 거래처명이 어긋나면, "
+            "「이미 지정됨」에는 보이는데 「직납처 사용 거래처」 목록에는 안 나올 수 있습니다. "
+            "아래 목록에서 보정하세요."
+        )
+        gap_q = st.text_input(
+            "누락 의심 검색 (거래처/매핑업종)",
+            value="",
+            placeholder="예: 코오롱글로벌, 직납처",
+            key="industry_gap_search",
+        )
+        mismatch_df = _industry_gap_name_mismatch_rows(df_src, ind_dict)
+        orphan_map_df = _industry_mapped_without_sales(df_src, ind_dict)
+        if gap_q.strip():
+            _gq = gap_q.strip()
+            if not mismatch_df.empty:
+                _m = mismatch_df.astype(str).apply(
+                    lambda s: s.str.contains(_gq, case=False, na=False, regex=False)
+                ).any(axis=1)
+                mismatch_df = mismatch_df.loc[_m].reset_index(drop=True)
+            if not orphan_map_df.empty:
+                _m2 = orphan_map_df.astype(str).apply(
+                    lambda s: s.str.contains(_gq, case=False, na=False, regex=False)
+                ).any(axis=1)
+                orphan_map_df = orphan_map_df.loc[_m2].reset_index(drop=True)
+
+        st.markdown("**① 매출 표시명은 미분류인데, 원본/매핑키에는 업종이 있는 거래처**")
+        if mismatch_df.empty:
+            st.caption("해당 없음 — 이름 불일치 누락 의심이 없습니다.")
+        else:
+            st.caption(f"{len(mismatch_df)}곳 · 매핑업종을 그대로 저장하면 분석 목록에 반영됩니다.")
+            gap_opts = industry_options + ["미분류"]
+            gap_cfg = {
+                "거래처": st.column_config.TextColumn("거래처(매출 표시명)", disabled=True),
+                "매핑키": st.column_config.TextColumn("매핑된 키", disabled=True),
+                "매핑업종": st.column_config.TextColumn("매핑 업종", disabled=True),
+                "업종지정": st.column_config.SelectboxColumn(
+                    "🏭 업종으로 반영 (클릭)",
+                    options=gap_opts,
+                    required=True,
+                ),
+            }
+            if "최근매출일" in mismatch_df.columns:
+                gap_cfg["최근매출일"] = st.column_config.TextColumn("최근매출일", disabled=True)
+            if "총매출액_만원" in mismatch_df.columns:
+                gap_cfg["총매출액_만원"] = st.column_config.NumberColumn(
+                    f"총매출액(만원, {_dash_vat_lbl()})", disabled=True, format="%d"
+                )
+            edited_gap = st.data_editor(
+                mismatch_df,
+                column_config=gap_cfg,
+                use_container_width=True,
+                hide_index=True,
+                height=min(320, 52 + 35 * min(max(len(mismatch_df), 1), 10)),
+                key="industry_gap_mismatch_editor",
+            )
+            if st.button(
+                "💾 이름불일치 누락 업종 반영 저장",
+                type="primary",
+                key="save_industry_gap_mismatch_btn",
+            ):
+                to_save = edited_gap[
+                    edited_gap["업종지정"].map(_normalize_industry_label) != "미분류"
+                ]
+                if to_save.empty:
+                    st.warning("저장할 업종 지정이 없습니다.")
+                else:
+                    updates = {}
+                    for _, r in to_save.iterrows():
+                        lab = str(r["업종지정"]).strip()
+                        for key in (r.get("거래처"), r.get("매핑키")):
+                            ck = _normalize_manual_client_key(key)
+                            if ck is not None:
+                                updates[ck] = lab
+                    if updates:
+                        _save_manual_industry_assignments(updates, staff_hints=staff_hints)
+                        st.success(f"✅ {len(updates)}개 키 업종 반영 완료. 새로고침합니다.")
+                        try:
+                            load_industry_file.clear()
+                            get_fast_processed_full_df.clear()
+                        except Exception:
+                            pass
+                        st.rerun()
+
+        st.markdown("**② 업종 매핑만 있고 매출 데이터에 이름이 없는 거래처**")
+        if orphan_map_df.empty:
+            st.caption("해당 없음 — 매핑만 남은 거래처가 없습니다.")
+        else:
+            st.caption(
+                f"{len(orphan_map_df)}곳 · 매출 파일 거래처명과 매핑 키가 다르거나, "
+                "기간 내 매출이 없을 수 있습니다. (참고용)"
+            )
+            st.dataframe(orphan_map_df, use_container_width=True, hide_index=True, height=260)
 
 
 def _tab3_pivots_compute(target_tab3_df, years, all_months):
@@ -18350,9 +18527,68 @@ def _dash_filter_and_tabs_fragment() -> None:
                                         item_user_opts = _industry_item_user_options(
                                             selected_industry, item_users
                                         )
+                                        _item_user_search = st.text_input(
+                                            f"🔍 [{sel_ind_item}] 사용 거래처 검색",
+                                            value="",
+                                            placeholder="예: 코오롱글로벌",
+                                            key="ind_item_user_search",
+                                            help="목록이 길 때 거래처명으로 좁힙니다.",
+                                        )
+                                        _iu_q = str(_item_user_search or "").strip()
+                                        _item_user_opts_view = item_user_opts
+                                        if _iu_q:
+                                            _item_user_opts_view = [
+                                                item_user_opts[0]
+                                            ] + [
+                                                n
+                                                for n in item_user_opts[1:]
+                                                if _iu_q.lower() in str(n).lower()
+                                            ]
+                                            st.caption(
+                                                f"검색 결과: **{max(len(_item_user_opts_view) - 1, 0)}** / "
+                                                f"전체 {max(len(item_user_opts) - 1, 0)}곳"
+                                            )
+                                            if len(_item_user_opts_view) <= 1:
+                                                # 현재 필터 목록에 없을 때 · 업종 전체(필터 전)에서 같은 품목 사용처 힌트
+                                                _hint_users = []
+                                                try:
+                                                    _hint_users = _industry_item_user_clients(
+                                                        df_ind_detail, sel_ind_item
+                                                    )
+                                                    if not _hint_users and full_df is not None and not full_df.empty:
+                                                        _full_ind = full_df[
+                                                            full_df["업종"].astype(str).str.strip()
+                                                            == str(selected_industry).strip()
+                                                        ]
+                                                        _hint_users = _industry_item_user_clients(
+                                                            _full_ind, sel_ind_item
+                                                        )
+                                                except Exception:
+                                                    _hint_users = []
+                                                _hint_hits = [
+                                                    n
+                                                    for n in _hint_users
+                                                    if _iu_q.lower() in str(n).lower()
+                                                ]
+                                                if _hint_hits:
+                                                    st.warning(
+                                                        "현재 「사용 거래처」 목록에는 없지만, "
+                                                        f"업종·품목 데이터에는 있습니다: {', '.join(_hint_hits[:8])}. "
+                                                        "상단 기간/담당자 필터를 확인하거나 "
+                                                        "『업종 미반영·누락 의심 거래처』에서 이름을 보정하세요."
+                                                    )
+                                                else:
+                                                    st.warning(
+                                                        f"'{_iu_q}' 검색 결과가 없습니다. "
+                                                        "『이미 지정된 기존 거래처』·『업종 미반영·누락 의심』에서 "
+                                                        "업종/거래처명 불일치를 확인하세요."
+                                                    )
+                                        _cur_iu = st.session_state.get("ind_item_user_sel")
+                                        if _cur_iu not in _item_user_opts_view:
+                                            st.session_state["ind_item_user_sel"] = _item_user_opts_view[0]
                                         sel_item_user = st.selectbox(
                                             f"🏢 [{sel_ind_item}] 사용 거래처",
-                                            item_user_opts,
+                                            _item_user_opts_view,
                                             key="ind_item_user_sel",
                                             help=(
                                                 f"'{ind_all_label}'일 때만 나옵니다. "
