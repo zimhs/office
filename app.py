@@ -10396,6 +10396,23 @@ def _render_industry_classification_editors(df_src, ind_dict: dict | None = None
 
             edit_options = industry_options + ["미분류"]
             st.info("💡 잘못 지정된 거래처의 업종을 새롭게 변경할 수 있습니다. 미분류로 바꾸면 미분류 목록으로 돌아갑니다.")
+            assigned_search = st.text_input(
+                "거래처/업종 검색",
+                value="",
+                placeholder="예: 대한산업가스, 충전소",
+                key="industry_assigned_search",
+                help="거래처명 또는 현재 업종으로 목록을 좁힙니다.",
+            )
+            assigned_view = assigned_summary
+            _q = str(assigned_search or "").strip()
+            if _q:
+                _mask = assigned_summary["거래처"].astype(str).str.contains(
+                    _q, case=False, na=False, regex=False
+                ) | assigned_summary["현재업종"].astype(str).str.contains(
+                    _q, case=False, na=False, regex=False
+                )
+                assigned_view = assigned_summary.loc[_mask].reset_index(drop=True)
+                st.caption(f"검색 결과: **{len(assigned_view)}** / 전체 {len(assigned_summary)}곳")
             col_cfg2 = {
                 "거래처": st.column_config.TextColumn("거래처", disabled=True),
                 "현재업종": st.column_config.TextColumn("현재 업종", disabled=True),
@@ -10409,11 +10426,11 @@ def _render_industry_classification_editors(df_src, ind_dict: dict | None = None
                 col_cfg2["최근매출일"] = st.column_config.TextColumn("최근매출일", disabled=True)
 
             edited_assigned = st.data_editor(
-                assigned_summary,
+                assigned_view,
                 column_config=col_cfg2,
                 use_container_width=True,
                 hide_index=True,
-                height=min(360, 52 + 35 * min(max(len(assigned_summary), 1), 12)),
+                height=min(360, 52 + 35 * min(max(len(assigned_view), 1), 12)),
                 key="industry_assigned_editor",
             )
 
