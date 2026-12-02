@@ -16206,18 +16206,22 @@ def inject_top30_month_bridge():
                     }
                 }
             } catch (eSync) {}
-            if (!parentWin.__dashboardTop30MonthBridge) {
-                parentWin.__dashboardTop30MonthBridge = true;
-                parentWin.addEventListener("message", function (e) {
+            function installTop30MonthBridge(win) {
+                if (!win || win.__dashboardTop30MonthBridge) return;
+                win.__dashboardTop30MonthBridge = true;
+                win.addEventListener("message", function (e) {
                     try {
                         var d = e.data;
                         if (!d || d.type !== "dashboard-top30-month" || !d.month) return;
-                        var url2 = new URL(parentWin.location.href);
-                        url2.searchParams.set("top30_month", d.month);
-                        parentWin.location.href = url2.toString();
+                        var url2 = new URL(win.location.href);
+                        if (url2.searchParams.get("top30_month") === String(d.month)) return;
+                        url2.searchParams.set("top30_month", String(d.month));
+                        win.location.href = url2.toString();
                     } catch (err) {}
                 });
             }
+            try { installTop30MonthBridge(parentWin); } catch (eB1) {}
+            try { installTop30MonthBridge(parentWin.top); } catch (eB2) {}
             /* iPad(touch-mode)만: Top30 표+도넛 행을 세로 100% 폭 — 맥은 즉시 return */
             function forceFullWidth(el) {
                 if (!el || !el.style) return;
@@ -16556,20 +16560,54 @@ def render_frozen_styler_html(
                 )
             return block
         table_html = re.sub(r"<thead>.*?</thead>", _link_thead, table_html, count=1, flags=re.DOTALL)
+        # iframe 중첩 시 parent만으로는 누락될 수 있어 top까지 postMessage + 직접 URL 이동
         click_js = """
         <script>
         (function () {
-            function notify(month) {
+            function applyMonth(month) {
+                if (!month) return;
+                var payload = { type: "dashboard-top30-month", month: String(month) };
+                var w = window;
+                while (w) {
+                    try { w.postMessage(payload, "*"); } catch (e0) {}
+                    try {
+                        if (w === w.top) break;
+                        w = w.parent;
+                    } catch (e1) { break; }
+                }
                 try {
-                    window.parent.postMessage({ type: "dashboard-top30-month", month: month }, "*");
+                    var topWin = window.top || window.parent || window;
+                    var url2 = new URL(topWin.location.href);
+                    if (url2.searchParams.get("top30_month") === String(month)) {
+                        /* 같은 월 재클릭이어도 정렬 강제 반영 */
+                        url2.searchParams.set("_top30_ts", String(Date.now()));
+                    }
+                    url2.searchParams.set("top30_month", String(month));
+                    topWin.location.href = url2.toString();
                 } catch (err) {}
             }
-            document.querySelectorAll("a[data-top30-month]").forEach(function (a) {
-                a.addEventListener("click", function (e) {
+            function bind(el) {
+                if (!el || el.__top30Bound) return;
+                el.__top30Bound = true;
+                el.addEventListener("click", function (e) {
                     e.preventDefault();
                     e.stopPropagation();
-                    notify(a.getAttribute("data-top30-month"));
-                });
+                    var m = el.getAttribute("data-top30-month");
+                    if (!m && el.closest) {
+                        var host = el.closest("[data-top30-month]");
+                        if (host) m = host.getAttribute("data-top30-month");
+                    }
+                    applyMonth(m);
+                }, true);
+            }
+            document.querySelectorAll("a[data-top30-month]").forEach(bind);
+            /* 앵커 클릭이 막힐 때 th 전체 클릭으로도 동작 */
+            document.querySelectorAll("thead th").forEach(function (th) {
+                var a = th.querySelector("a[data-top30-month]");
+                if (!a) return;
+                th.style.cursor = "pointer";
+                th.setAttribute("data-top30-month", a.getAttribute("data-top30-month"));
+                bind(th);
             });
         })();
         </script>
