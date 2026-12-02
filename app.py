@@ -5468,6 +5468,49 @@ end run
                 os.unlink(body_path)
             except Exception:
                 pass
+def _t1_share_donut_figure(df, *, names_col: str, values_col: str, height: int = 460):
+    """Tab1 비중 도넛(전체 업종 / 업종→제품 / 제품→업종) 공통 figure."""
+    if df is None or getattr(df, "empty", True):
+        return None
+    if names_col not in df.columns or values_col not in df.columns:
+        return None
+    plot_df = df[[names_col, values_col]].copy()
+    plot_df[values_col] = pd.to_numeric(plot_df[values_col], errors="coerce").fillna(0.0)
+    plot_df[names_col] = plot_df[names_col].astype(str).str.strip()
+    plot_df = plot_df[(plot_df[values_col] > 0) & (plot_df[names_col] != "") & (plot_df[names_col].str.lower() != "nan")]
+    if plot_df.empty:
+        return None
+    fig = px.pie(
+        plot_df,
+        values=values_col,
+        names=names_col,
+        hole=0.4,
+        color_discrete_sequence=px.colors.qualitative.Pastel,
+    )
+    fig.update_traces(
+        textposition="inside",
+        textinfo="percent+label",
+        textfont_size=12,
+    )
+    fig.update_layout(
+        showlegend=True,
+        legend=dict(
+            orientation="h",
+            yanchor="top",
+            y=-0.02,
+            xanchor="center",
+            x=0.5,
+            font=dict(size=11),
+        ),
+        margin=dict(l=8, r=8, t=8, b=72),
+        height=height,
+        autosize=True,
+        paper_bgcolor="rgba(0,0,0,0)",
+        plot_bgcolor="rgba(0,0,0,0)",
+    )
+    return fig
+
+
 @st.cache_data(show_spinner=False, max_entries=256)
 def create_stacked_bar_chart(pivot_df, title_text="", y_suffix="", y_format=",.0f"):
     fig = go.Figure()
@@ -18675,167 +18718,297 @@ def _dash_filter_and_tabs_fragment() -> None:
                             rank_m = st.session_state["top30_month"]
                             rank_month_label = f"{current_year_str}년 {rank_m}"
                             # top30-section-flag: iPad CSS 스택용 마커 (맥 레이아웃/데이터 무손실)
-                            # 상단 연도별 월매출 표·그래프와 동일: 1:1 열, 높이 460
                             _TOP30_H = 460
+                            _DONUT_H = 420
                             with st.container():
                                 st.markdown("<div class='top30-section-flag' style='display:none'></div>", unsafe_allow_html=True)
-                                p_col1, p_col2 = st.columns([1, 1])
-                                with p_col1:
-                                    st.markdown(
-                                        f"<div style='font-size: 14px; font-weight: 600; color: #334155; margin: 0 0 8px; min-height: 22px; line-height: 1.4;'>"
-                                        f"🥇 [{rank_month_label} 기준] 상위 30위 거래처 월별 실적 ({_vat_lbl}, 만원)"
-                                        f"<span style='font-size:12px;font-weight:500;color:#64748B;margin-left:8px;'>"
-                                        f"{'← 월 선택 또는 표 헤더 클릭' if is_touch_ui() else '← 월 버튼 또는 표 헤더 클릭'}"
-                                        f"</span></div>",
-                                        unsafe_allow_html=True,
+                                st.markdown(
+                                    f"<div style='font-size: 14px; font-weight: 600; color: #334155; margin: 0 0 8px; min-height: 22px; line-height: 1.4;'>"
+                                    f"🥇 [{rank_month_label} 기준] 상위 30위 거래처 월별 실적 ({_vat_lbl}, 만원)"
+                                    f"<span style='font-size:12px;font-weight:500;color:#64748B;margin-left:8px;'>"
+                                    f"{'← 월 선택 또는 표 헤더 클릭' if is_touch_ui() else '← 월 버튼 또는 표 헤더 클릭'}"
+                                    f"</span></div>",
+                                    unsafe_allow_html=True,
+                                )
+                                # 맥: 이전 가로 월버튼 / iPad(touch_ui=1): 현재 selectbox
+                                if is_touch_ui():
+                                    _m_idx = all_months.index(rank_m) if rank_m in all_months else 0
+
+                                    def _on_top30_month_select() -> None:
+                                        picked = st.session_state.get("top30_month_select")
+                                        st.session_state["top30_month"] = picked
+                                        try:
+                                            st.query_params["top30_month"] = picked
+                                        except Exception:
+                                            pass
+
+                                    st.selectbox(
+                                        "기준 월",
+                                        all_months,
+                                        index=_m_idx,
+                                        key="top30_month_select",
+                                        label_visibility="collapsed",
+                                        on_change=_on_top30_month_select,
                                     )
-                                    # 맥: 이전 가로 월버튼 / iPad(touch_ui=1): 현재 selectbox
-                                    if is_touch_ui():
-                                        _m_idx = all_months.index(rank_m) if rank_m in all_months else 0
+                                else:
+                                    def _on_top30_month_btn(m: str) -> None:
+                                        st.session_state["top30_month"] = m
+                                        try:
+                                            st.query_params["top30_month"] = m
+                                        except Exception:
+                                            pass
 
-                                        def _on_top30_month_select() -> None:
-                                            picked = st.session_state.get("top30_month_select")
-                                            st.session_state["top30_month"] = picked
-                                            try:
-                                                st.query_params["top30_month"] = picked
-                                            except Exception:
-                                                pass
+                                    m_cols = st.columns(12, gap="small")
+                                    for _i, _m in enumerate(all_months):
+                                        with m_cols[_i]:
+                                            st.button(
+                                                _m,
+                                                key=f"top30_month_btn_{_m}",
+                                                type="primary" if _m == rank_m else "secondary",
+                                                width="stretch",
+                                                on_click=_on_top30_month_btn,
+                                                args=(_m,),
+                                            )
+                                rank_m = st.session_state["top30_month"]
+                                rank_month_label = f"{current_year_str}년 {rank_m}"
 
-                                        st.selectbox(
-                                            "기준 월",
-                                            all_months,
-                                            index=_m_idx,
-                                            key="top30_month_select",
-                                            label_visibility="collapsed",
-                                            on_change=_on_top30_month_select,
-                                        )
-                                    else:
-                                        def _on_top30_month_btn(m: str) -> None:
-                                            st.session_state["top30_month"] = m
-                                            try:
-                                                st.query_params["top30_month"] = m
-                                            except Exception:
-                                                pass
-
-                                        m_cols = st.columns(12, gap="small")
-                                        for _i, _m in enumerate(all_months):
-                                            with m_cols[_i]:
-                                                st.button(
-                                                    _m,
-                                                    key=f"top30_month_btn_{_m}",
-                                                    type="primary" if _m == rank_m else "secondary",
-                                                    width="stretch",
-                                                    on_click=_on_top30_month_btn,
-                                                    args=(_m,),
-                                                )
-                                    rank_m = st.session_state["top30_month"]
-                                    rank_month_label = f"{current_year_str}년 {rank_m}"
-                
-                                    pvt_curr = _scale_sales_money(
+                                pvt_curr = _scale_sales_money(
                                     df_curr_year.pivot_table(index="거래처", columns="월", values="매출액", aggfunc="sum").fillna(0) / 10000
                                 )
-                                    pvt_curr = pvt_curr.reindex(columns=all_months, fill_value=0)
-                
-                                    if rank_m in pvt_curr.columns:
-                                        pvt_curr = pvt_curr.sort_values(by=rank_m, ascending=False)
-                                    top30_pvt = pvt_curr.head(30).reset_index()
-                
-                                    top30_pvt.index = range(1, len(top30_pvt) + 1)
-                
-                                    top30_pvt_disp = get_display_df_with_sum(top30_pvt, sum_label="합계", text_cols=["거래처"])
-                
-                                    fmt_dict = {m: "{:,.0f}" for m in all_months}
-                                    styled_top30 = style_with_sum(top30_pvt_disp, fmt_dict, "Blues", subset_cols=all_months, axis=0)
-                
-                                    if rank_m in all_months:
-                                        styled_top30 = styled_top30.apply(
-                                            lambda s: ['color: #B91C1C; font-weight: bold; background-color: #DBEAFE;'] * len(s),
-                                            subset=[rank_m],
-                                            axis=0
-                                        )
-                                    _dash_label_with_xlsx(
-                                        f"<div style='font-size:14px;font-weight:700;color:#334155;margin:0 0 6px'>"
-                                        f"🥇 [{html.escape(rank_month_label)} 기준] 상위 30위 거래처 월별 실적</div>",
-                                        key="t1_top30",
-                                        styler=styled_top30,
-                                        file_name="T1_상위30거래처.xlsx",
-                                        sheet="상위30",
+                                pvt_curr = pvt_curr.reindex(columns=all_months, fill_value=0)
+
+                                if rank_m in pvt_curr.columns:
+                                    pvt_curr = pvt_curr.sort_values(by=rank_m, ascending=False)
+                                top30_pvt = pvt_curr.head(30).reset_index()
+
+                                top30_pvt.index = range(1, len(top30_pvt) + 1)
+
+                                top30_pvt_disp = get_display_df_with_sum(top30_pvt, sum_label="합계", text_cols=["거래처"])
+
+                                fmt_dict = {m: "{:,.0f}" for m in all_months}
+                                styled_top30 = style_with_sum(top30_pvt_disp, fmt_dict, "Blues", subset_cols=all_months, axis=0)
+
+                                if rank_m in all_months:
+                                    styled_top30 = styled_top30.apply(
+                                        lambda s: ['color: #B91C1C; font-weight: bold; background-color: #DBEAFE;'] * len(s),
+                                        subset=[rank_m],
+                                        axis=0
                                     )
-                                    render_frozen_styler_html(
-                                        styled_top30,
-                                        height=_TOP30_H,
-                                        freeze_left_n=2,
-                                        freeze_widths=[44, 160],
-                                        clickable_cols=all_months,
-                                        query_param="top30_month",
-                                        active_col=rank_m,
-                                    )
-                                with p_col2:
-                                    st.markdown(
-                                        f"<div style='font-size: 14px; font-weight: 600; color: #334155; margin: 0 0 8px; min-height: 22px; line-height: 1.4;'>"
-                                        f"🍩 [{rank_month_label}] 업종별 매출 비중</div>",
-                                        unsafe_allow_html=True,
-                                    )
-                                    # 왼쪽 월 선택 줄과 높이를 맞춰 표·그래프 상단 정렬
-                                    _ctrl_h = 42 if is_touch_ui() else 40
-                                    st.markdown(
-                                        f"<div style='height:{_ctrl_h}px;margin:0 0 8px;' aria-hidden='true'></div>",
-                                        unsafe_allow_html=True,
-                                    )
-                
-                                df_rank_month = df_curr_year[df_curr_year["월"] == rank_m]
-                                ind_sales = df_rank_month.groupby("업종")["매출액"].sum().reset_index()
-                                ind_sales = ind_sales[ind_sales["매출액"] > 0]
+                                _dash_label_with_xlsx(
+                                    f"<div style='font-size:14px;font-weight:700;color:#334155;margin:0 0 6px'>"
+                                    f"🥇 [{html.escape(rank_month_label)} 기준] 상위 30위 거래처 월별 실적</div>",
+                                    key="t1_top30",
+                                    styler=styled_top30,
+                                    file_name="T1_상위30거래처.xlsx",
+                                    sheet="상위30",
+                                )
+                                render_frozen_styler_html(
+                                    styled_top30,
+                                    height=_TOP30_H,
+                                    freeze_left_n=2,
+                                    freeze_widths=[44, 160],
+                                    clickable_cols=all_months,
+                                    query_param="top30_month",
+                                    active_col=rank_m,
+                                )
+
+                            # 도넛 3개: ①전체 업종비중 ②업종→제품 ③제품→업종
+                            st.markdown(
+                                f"<div style='font-size:14px;font-weight:700;color:#334155;margin:12px 0 8px;'>"
+                                f"🍩 [{html.escape(rank_month_label)}] 매출 비중 도넛 (전체 · 업종→제품 · 제품→업종)</div>",
+                                unsafe_allow_html=True,
+                            )
+                            df_rank_month = df_curr_year[df_curr_year["월"] == rank_m].copy()
+                            if "업종" in df_rank_month.columns:
+                                df_rank_month["업종"] = df_rank_month["업종"].map(_normalize_industry_label)
+                            d_all, d_ind_item, d_item_ind = st.columns(3)
+
+                            # ① 전체 업종 비중
+                            with d_all:
+                                st.markdown(
+                                    f"<div style='font-size:13px;font-weight:600;color:#334155;margin:0 0 6px;min-height:40px;'>"
+                                    f"① 전체 업종 비중</div>",
+                                    unsafe_allow_html=True,
+                                )
+                                st.caption("선택 없음 · 당월 전체 합계")
+                                ind_sales = (
+                                    df_rank_month.groupby("업종", dropna=False)["매출액"].sum().reset_index()
+                                    if not df_rank_month.empty and "업종" in df_rank_month.columns
+                                    else pd.DataFrame()
+                                )
                                 if not ind_sales.empty:
-                                    ind_sales = ind_sales.copy()
+                                    ind_sales = ind_sales[ind_sales["매출액"] > 0].copy()
                                     ind_sales["매출액"] = _scale_sales_money(ind_sales["매출액"])
-                
-                                    if ind_sales.empty:
-                                        st.info(f"{rank_month_label} 업종별 매출 데이터가 없습니다.")
+                                fig_all = _t1_share_donut_figure(
+                                    ind_sales, names_col="업종", values_col="매출액", height=_DONUT_H
+                                )
+                                if fig_all is None:
+                                    st.info(f"{rank_month_label} 업종별 매출 데이터가 없습니다.")
+                                else:
+                                    _dash_label_with_xlsx(
+                                        "",
+                                        key="t1_donut_all",
+                                        df=ind_sales,
+                                        hide_index=True,
+                                        sheet="전체업종비중",
+                                        file_name="T1_전체업종비중.xlsx",
+                                        fig=fig_all,
+                                        graph_name="T1_전체업종비중.png",
+                                    )
+                                    render_plotly_chart(
+                                        fig_all,
+                                        key=f"top30_donut_all_{rank_m}",
+                                        height=_DONUT_H,
+                                    )
+
+                            # ② 업종 선택 → 그 안 제품 비중
+                            with d_ind_item:
+                                st.markdown(
+                                    f"<div style='font-size:13px;font-weight:600;color:#334155;margin:0 0 6px;min-height:40px;'>"
+                                    f"② 업종 안 제품 비중</div>",
+                                    unsafe_allow_html=True,
+                                )
+                                _ind_opts = []
+                                if not ind_sales.empty and "업종" in ind_sales.columns:
+                                    _ind_opts = (
+                                        ind_sales.sort_values("매출액", ascending=False)["업종"]
+                                        .astype(str)
+                                        .tolist()
+                                    )
+                                if not _ind_opts and not df_rank_month.empty and "업종" in df_rank_month.columns:
+                                    _ind_opts = sorted(
+                                        {
+                                            str(x).strip()
+                                            for x in df_rank_month["업종"].dropna().astype(str)
+                                            if str(x).strip() and str(x).strip() != "nan"
+                                        }
+                                    )
+                                if not _ind_opts:
+                                    st.info("선택 가능한 업종이 없습니다.")
+                                else:
+                                    if st.session_state.get("t1_donut_industry_sel") not in _ind_opts:
+                                        st.session_state["t1_donut_industry_sel"] = _ind_opts[0]
+                                    sel_donut_ind = st.selectbox(
+                                        "업종 선택",
+                                        _ind_opts,
+                                        key="t1_donut_industry_sel",
+                                        help="고른 업종 안에서 제품(품목) 매출 비중을 봅니다.",
+                                    )
+                                    _ind_item_sales = df_rank_month[
+                                        df_rank_month["업종"].astype(str).str.strip()
+                                        == str(sel_donut_ind).strip()
+                                    ]
+                                    if _ind_item_sales.empty or "품목명" not in _ind_item_sales.columns:
+                                        st.info(f"[{sel_donut_ind}] 제품 매출이 없습니다.")
                                     else:
-                                        fig_donut = px.pie(
-                                            ind_sales, 
-                                            values='매출액', 
-                                            names='업종', 
-                                            hole=0.4,
-                                            color_discrete_sequence=px.colors.qualitative.Pastel
+                                        item_sales = (
+                                            _ind_item_sales.groupby("품목명")["매출액"].sum().reset_index()
                                         )
-                                        fig_donut.update_traces(
-                                            textposition='inside',
-                                            textinfo='percent+label',
-                                            textfont_size=12,
+                                        item_sales = item_sales[item_sales["매출액"] > 0].copy()
+                                        item_sales["매출액"] = _scale_sales_money(item_sales["매출액"])
+                                        fig_ind_item = _t1_share_donut_figure(
+                                            item_sales,
+                                            names_col="품목명",
+                                            values_col="매출액",
+                                            height=_DONUT_H,
                                         )
-                                        fig_donut.update_layout(
-                                            showlegend=True,
-                                            legend=dict(
-                                                orientation="h",
-                                                yanchor="top",
-                                                y=-0.02,
-                                                xanchor="center",
-                                                x=0.5,
-                                                font=dict(size=11),
-                                            ),
-                                            margin=dict(l=8, r=8, t=8, b=72),
-                                            height=_TOP30_H,
-                                            autosize=True,
-                                            paper_bgcolor="rgba(0,0,0,0)",
-                                            plot_bgcolor="rgba(0,0,0,0)",
+                                        if fig_ind_item is None:
+                                            st.info(f"[{sel_donut_ind}] 제품 매출이 없습니다.")
+                                        else:
+                                            _dash_label_with_xlsx(
+                                                "",
+                                                key="t1_donut_ind_item",
+                                                df=item_sales,
+                                                hide_index=True,
+                                                sheet="업종내제품비중",
+                                                file_name="T1_업종내제품비중.xlsx",
+                                                fig=fig_ind_item,
+                                                graph_name="T1_업종내제품비중.png",
+                                            )
+                                            render_plotly_chart(
+                                                fig_ind_item,
+                                                key=f"top30_donut_ind_item_{rank_m}_{sel_donut_ind}",
+                                                height=_DONUT_H,
+                                            )
+
+                            # ③ 제품 선택 → 그 제품의 업종 비중
+                            with d_item_ind:
+                                st.markdown(
+                                    f"<div style='font-size:13px;font-weight:600;color:#334155;margin:0 0 6px;min-height:40px;'>"
+                                    f"③ 제품별 업종 비중</div>",
+                                    unsafe_allow_html=True,
+                                )
+                                _item_opts = []
+                                if not df_rank_month.empty and "품목명" in df_rank_month.columns:
+                                    _item_amt = (
+                                        df_rank_month.groupby("품목명")["매출액"].sum().reset_index()
+                                    )
+                                    _item_amt = _item_amt[_item_amt["매출액"] > 0].sort_values(
+                                        "매출액", ascending=False
+                                    )
+                                    _item_opts = _item_amt["품목명"].astype(str).tolist()
+                                    # Bulk 품목 우선 기본값
+                                    for _pref in (
+                                        "N2 (kg, Bulk)",
+                                        "CO2 (kg, Bulk)",
+                                        "O2 (kg, Bulk)",
+                                        "AR (kg, Bulk)",
+                                    ):
+                                        if _pref in _item_opts:
+                                            if st.session_state.get("t1_donut_item_sel") not in _item_opts:
+                                                st.session_state["t1_donut_item_sel"] = _pref
+                                            break
+                                if not _item_opts:
+                                    st.info("선택 가능한 제품이 없습니다.")
+                                else:
+                                    if st.session_state.get("t1_donut_item_sel") not in _item_opts:
+                                        st.session_state["t1_donut_item_sel"] = _item_opts[0]
+                                    sel_donut_item = st.selectbox(
+                                        "제품(품목) 선택",
+                                        _item_opts,
+                                        key="t1_donut_item_sel",
+                                        help="고른 제품의 업종별 매출 비중을 봅니다.",
+                                    )
+                                    _item_ind_sales = df_rank_month[
+                                        df_rank_month["품목명"].astype(str).str.strip()
+                                        == str(sel_donut_item).strip()
+                                    ]
+                                    if _item_ind_sales.empty or "업종" not in _item_ind_sales.columns:
+                                        st.info(f"[{sel_donut_item}] 업종 매출이 없습니다.")
+                                    else:
+                                        item_ind_sales = (
+                                            _item_ind_sales.groupby("업종")["매출액"].sum().reset_index()
                                         )
-                                        _dash_label_with_xlsx(
-                                            "",
-                                            key="t1_donut",
-                                            df=ind_sales,
-                                            hide_index=True,
-                                            sheet="업종비중",
-                                            file_name="T1_업종비중.xlsx",
-                                            fig=fig_donut,
-                                            graph_name="T1_업종비중.png",
+                                        item_ind_sales = item_ind_sales[
+                                            item_ind_sales["매출액"] > 0
+                                        ].copy()
+                                        item_ind_sales["매출액"] = _scale_sales_money(
+                                            item_ind_sales["매출액"]
                                         )
-                                        render_plotly_chart(
-                                            fig_donut,
-                                            key=f"top30_donut_{rank_m}",
-                                            height=_TOP30_H,
+                                        fig_item_ind = _t1_share_donut_figure(
+                                            item_ind_sales,
+                                            names_col="업종",
+                                            values_col="매출액",
+                                            height=_DONUT_H,
                                         )
+                                        if fig_item_ind is None:
+                                            st.info(f"[{sel_donut_item}] 업종 매출이 없습니다.")
+                                        else:
+                                            _dash_label_with_xlsx(
+                                                "",
+                                                key="t1_donut_item_ind",
+                                                df=item_ind_sales,
+                                                hide_index=True,
+                                                sheet="제품별업종비중",
+                                                file_name="T1_제품별업종비중.xlsx",
+                                                fig=fig_item_ind,
+                                                graph_name="T1_제품별업종비중.png",
+                                            )
+                                            render_plotly_chart(
+                                                fig_item_ind,
+                                                key=f"top30_donut_item_ind_{rank_m}_{sel_donut_item}",
+                                                height=_DONUT_H,
+                                            )
                         else:
                             st.info("당해년도 매출 데이터가 없습니다.")
                     st.markdown("---")
