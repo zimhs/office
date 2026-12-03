@@ -7346,13 +7346,35 @@ def _client_parent_name_set(df):
     return names
 
 
+def _dash_sorted_unique_str(series) -> list[str]:
+    """필터 옵션용 unique+sort. 전체 astype(str) 없이 값만 문자열화."""
+    if series is None or getattr(series, "empty", True):
+        return []
+    try:
+        vals = pd.unique(series.dropna())
+    except Exception:
+        vals = series.dropna().unique()
+    out: list[str] = []
+    seen: set[str] = set()
+    for v in vals:
+        s = str(v).strip() if not isinstance(v, str) else v.strip()
+        if not s or s in ("nan", "None", "NaT", "NaN"):
+            continue
+        if s in seen:
+            continue
+        seen.add(s)
+        out.append(s)
+    out.sort()
+    return out
+
+
 def list_filter_client_options(df):
     """상단 거래처 목록: 분리된 종속명 + 부모명(전부 종속 분리돼도 부모 유지)."""
     if df is None or df.empty or "거래처" not in df.columns:
         return []
-    names = set(df["거래처"].dropna().astype(str).str.strip().unique())
+    names = set(_dash_sorted_unique_str(df["거래처"]))
     if "거래처_원본" in df.columns:
-        names |= set(df["거래처_원본"].dropna().astype(str).str.strip().unique())
+        names |= set(_dash_sorted_unique_str(df["거래처_원본"]))
     names.discard("")
     return sorted(names)
 
@@ -7394,8 +7416,9 @@ def _filter_df_by_many_clients(df, names):
         orig = df["거래처_원본"].astype(str).str.strip()
         mask = mask | orig.isin(want) | orig.str.rstrip(".").isin(want)
     if not mask.any():
-        return df.iloc[0:0].copy()
-    return df.loc[mask].copy()
+        return df.iloc[0:0]
+    # 읽기 전용 슬라이스 — 불필요 copy 제거(담당자·거래처 선택 로딩)
+    return df.loc[mask]
 
 
 def filter_df_by_selected_client(df, selected_client):
@@ -7423,8 +7446,8 @@ def filter_df_by_selected_client(df, selected_client):
             orig_s = orig.astype(str).str.strip()
             parent_mask = orig_s.eq(sel) | orig_s.str.rstrip(".").eq(sel_base)
         if parent_mask.any():
-            return df.loc[parent_mask].copy()
-    return df.loc[_dash_series_eq(df["거래처"], sel)].copy()
+            return df.loc[parent_mask]
+    return df.loc[_dash_series_eq(df["거래처"], sel)]
 
 
 def filter_equipment_by_branch(df, selected_branch, col: str = "지사"):
@@ -8741,8 +8764,14 @@ def _dash_mount_tab_paint(idx: int, render) -> None:
     _dash_tab_paint()
 
 
-def _dash_refresh_name_view(selected_staff, selected_client, selected_item) -> None:
-    """담당자·거래처·품목 전역값만 다시 맞춘다. 날짜 슬라이스는 그대로 쓴다."""
+def _dash_refresh_name_view(
+    selected_staff, selected_client, selected_item, *, compute_pivots: bool = True
+) -> None:
+    """담당자·거래처·품목 전역값만 다시 맞춘다. 날짜 슬라이스는 그대로 쓴다.
+
+    compute_pivots=False 이면 슬라이스·채권·주소만 맞추고 피벗은 건너뛴다.
+    (요약·지도 등 비관련 탭에서 담당자/거래처/품목 바꿀 때 로딩 감소)
+    """
     global df_base, df_client_filtered, df_f
     global pivot_m_total, client_item_qty_pivot, sales_p, qty_p, unit_price_p
     global staff_pivot, df_detail, years, desired_order, pivot_m_client
@@ -8769,61 +8798,66 @@ def _dash_refresh_name_view(selected_staff, selected_client, selected_item) -> N
     start_date = st.session_state.get("dash_filter_start", "200101")
     end_date = st.session_state.get("dash_filter_end", "261231")
     _manual_tok = _manual_staff_map_cache_token()
-    _base_ck = _dash_base_pivot_cache_key(
-        start_date, end_date, sales_file_meta, _manual_tok
-    )
-    _base_store = st.session_state.setdefault("_dash_base_pivot_store", {})
-    if _base_ck not in _base_store:
-        _base_store[_base_ck] = _dash_compute_base_pivot_bundle(
-            df_base, full_df, all_months
+    if compute_pivots:
+        _base_ck = _dash_base_pivot_cache_key(
+            start_date, end_date, sales_file_meta, _manual_tok
         )
-        while len(_base_store) > 8:
-            _base_store.pop(next(iter(_base_store)))
-    _bb = _base_store[_base_ck]
-    _pivot_ck = _dash_pivot_cache_key(
-        _dash_client_cache_token(_dash_active_client_names()),
-        selected_staff,
-        selected_item,
-        start_date,
-        end_date,
-        sales_file_meta,
-        _manual_tok,
-    )
-    _pivot_store = st.session_state.setdefault("_dash_pivot_store", {})
-    if _pivot_ck not in _pivot_store:
-        _pivot_store[_pivot_ck] = _dash_compute_client_pivot_bundle(
-            df_client_filtered, df_f, _bb["years"], all_months
+        _base_store = st.session_state.setdefault("_dash_base_pivot_store", {})
+        if _base_ck not in _base_store:
+            _base_store[_base_ck] = _dash_compute_base_pivot_bundle(
+                df_base, full_df, all_months
+            )
+            while len(_base_store) > 8:
+                _base_store.pop(next(iter(_base_store)))
+        _bb = _base_store[_base_ck]
+        _pivot_ck = _dash_pivot_cache_key(
+            _dash_client_cache_token(_dash_active_client_names()),
+            selected_staff,
+            selected_item,
+            start_date,
+            end_date,
+            sales_file_meta,
+            _manual_tok,
         )
-        while len(_pivot_store) > 32:
-            _pivot_store.pop(next(iter(_pivot_store)))
-    _cb = _pivot_store[_pivot_ck]
-    _pb = dict(_bb)
-    _pb.update(_cb)
-    years = _pb["years"]
-    desired_order = _pb["desired_order"]
-    pivot_m_total = _pb["pivot_m_total"]
-    client_item_qty_pivot = _pb["client_item_qty_pivot"]
-    sales_p = _pb["sales_p"]
-    qty_p = _pb["qty_p"]
-    unit_price_p = _pb["unit_price_p"]
-    pivot_m_client = _pb.get("pivot_m_client")
-    if pivot_m_client is None:
-        pivot_m_client = _yearly_monthly_pivot(df_client_filtered, all_months, years)
-        _cb["pivot_m_client"] = pivot_m_client
-    staff_pivot = _pb["staff_pivot"]
-    df_detail = _pb["df_detail"]
-    cur_month_sales_total = _pb["cur_month_sales_total"]
-    prev_month_sales_total = _pb["prev_month_sales_total"]
-    mom_rate_total = _pb["mom_rate_total"]
-    avg_monthly_sales_total = _pb["avg_monthly_sales_total"]
-    avg_rate_total = _pb["avg_rate_total"]
-    latest_month_str_total = _pb["latest_month_str_total"]
-    cur_month_sales_client = _pb["cur_month_sales_client"]
-    prev_month_sales_client = _pb["prev_month_sales_client"]
-    mom_rate_client = _pb["mom_rate_client"]
-    avg_monthly_sales_client = _pb["avg_monthly_sales_client"]
-    avg_rate_client = _pb["avg_rate_client"]
-    latest_month_str_client = _pb["latest_month_str_client"]
+        _pivot_store = st.session_state.setdefault("_dash_pivot_store", {})
+        if _pivot_ck not in _pivot_store:
+            _pivot_store[_pivot_ck] = _dash_compute_client_pivot_bundle(
+                df_client_filtered, df_f, _bb["years"], all_months
+            )
+            while len(_pivot_store) > 32:
+                _pivot_store.pop(next(iter(_pivot_store)))
+        _cb = _pivot_store[_pivot_ck]
+        _pb = dict(_bb)
+        _pb.update(_cb)
+        years = _pb["years"]
+        desired_order = _pb["desired_order"]
+        pivot_m_total = _pb["pivot_m_total"]
+        client_item_qty_pivot = _pb["client_item_qty_pivot"]
+        sales_p = _pb["sales_p"]
+        qty_p = _pb["qty_p"]
+        unit_price_p = _pb["unit_price_p"]
+        pivot_m_client = _pb.get("pivot_m_client")
+        if pivot_m_client is None:
+            pivot_m_client = cached_get_yearly_monthly_pivot(
+                df_client_filtered, all_months, years
+            )
+            _cb["pivot_m_client"] = pivot_m_client
+        staff_pivot = _pb["staff_pivot"]
+        df_detail = _pb["df_detail"]
+        cur_month_sales_total = _pb["cur_month_sales_total"]
+        prev_month_sales_total = _pb["prev_month_sales_total"]
+        mom_rate_total = _pb["mom_rate_total"]
+        avg_monthly_sales_total = _pb["avg_monthly_sales_total"]
+        avg_rate_total = _pb["avg_rate_total"]
+        latest_month_str_total = _pb["latest_month_str_total"]
+        cur_month_sales_client = _pb["cur_month_sales_client"]
+        prev_month_sales_client = _pb["prev_month_sales_client"]
+        mom_rate_client = _pb["mom_rate_client"]
+        avg_monthly_sales_client = _pb["avg_monthly_sales_client"]
+        avg_rate_client = _pb["avg_rate_client"]
+        latest_month_str_client = _pb["latest_month_str_client"]
+    else:
+        st.session_state["_dash_name_pivots_pending"] = True
     _debt_data_sig = (
         st.session_state.get("_debt_applied_sha") or debt_bytes_fingerprint(debt_bytes),
         debt_frame_fingerprint(debt_df),
@@ -9233,12 +9267,18 @@ def _dash_compute_base_pivot_bundle(df_base, full_df, all_months):
 
 
 def _dash_compute_client_pivot_bundle(df_client_filtered, df_f, years, all_months):
-    """거래처·품목 필터 결과 피벗·거래처 지표."""
-    client_item_qty_pivot = _client_item_qty_pivot_compute(
+    """거래처·품목 필터 결과 피벗·거래처 지표.
+
+    st.cache_data 래퍼를 써서 같은 필터 조합 재선택 시 피벗을 다시 안 돌린다.
+    (레이아웃·로고 변경 없음)
+    """
+    client_item_qty_pivot = cached_client_item_qty_pivot(
         df_client_filtered, years, all_months
     )
-    sales_p, qty_p, unit_price_p = _tab3_pivots_compute(df_f, years, all_months)
-    pivot_m_client = _yearly_monthly_pivot(df_client_filtered, all_months, years)
+    sales_p, qty_p, unit_price_p = cached_tab3_pivots(df_f, years, all_months)
+    pivot_m_client = cached_get_yearly_monthly_pivot(
+        df_client_filtered, all_months, years
+    )
     detail_cols = [
         "매출일_dt",
         "담당자",
@@ -17844,11 +17884,9 @@ def _dash_filter_and_tabs_fragment() -> None:
             return _sd, _ed
 
         def _dash_staff_opts_from(df_src):
-            _staff_raw = (
-                sorted(df_src["담당자"].dropna().astype(str).unique())
-                if not df_src.empty and "담당자" in df_src.columns
-                else []
-            )
+            if df_src.empty or "담당자" not in df_src.columns:
+                return ["거래종료"]
+            _staff_raw = _dash_sorted_unique_str(df_src["담당자"])
             _staff_opts = [s for s in _staff_raw if s != "거래종료"]
             return ["거래종료"] + _staff_opts
 
@@ -17999,7 +18037,7 @@ def _dash_filter_and_tabs_fragment() -> None:
                         st.session_state["_dash_item_opts_tuple"] = ()
                     else:
                         st.session_state["_dash_item_opts_tuple"] = tuple(
-                            sorted(df_client_for_opts["품목명"].astype(str).unique())
+                            _dash_sorted_unique_str(df_client_for_opts["품목명"])
                         )
                 available_items = list(st.session_state.get("_dash_item_opts_tuple", ()))
                 _dash_coerce_multi_value(
@@ -18026,12 +18064,28 @@ def _dash_filter_and_tabs_fragment() -> None:
                 except Exception:
                     _queue, _fid = [], None
                 if _fid and _fid in _queue:
-                    _dash_refresh_name_view(
-                        selected_staff, selected_client, selected_item
+                    _name_sig = (
+                        tuple(selected_staff or ()),
+                        selected_client or "전체 거래처",
+                        tuple(selected_item or ()),
                     )
-                    _dash_replay_open_tab(
-                        selected_staff, selected_client, selected_item
-                    )
+                    _prev_name = st.session_state.get("_dash_name_replay_prev")
+                    _name_changed = _prev_name != _name_sig
+                    if _name_changed:
+                        # 거래처·품목·상세·채권(1~4)일 때만 피벗. 요약 등에서는 슬라이스만.
+                        _active_tab = _dash_active_tab_idx()
+                        _need_pivots = _active_tab is None or int(_active_tab) in (1, 2, 3, 4)
+                        _dash_refresh_name_view(
+                            selected_staff,
+                            selected_client,
+                            selected_item,
+                            compute_pivots=_need_pivots,
+                        )
+                        _dash_replay_open_tab(
+                            selected_staff, selected_client, selected_item
+                        )
+                    else:
+                        st.session_state["_dash_name_replay_prev"] = _name_sig
                 else:
                     st.session_state["_dash_name_replay_prev"] = (
                         tuple(selected_staff or ()),
@@ -18094,6 +18148,7 @@ def _dash_filter_and_tabs_fragment() -> None:
                 )
                 while len(_pivot_store) > 32:
                     _pivot_store.pop(next(iter(_pivot_store)))
+            st.session_state.pop("_dash_name_pivots_pending", None)
             _cb = _pivot_store[_pivot_ck]
             _pb = dict(_bb)
             _pb.update(_cb)
@@ -18106,7 +18161,7 @@ def _dash_filter_and_tabs_fragment() -> None:
             unit_price_p = _pb["unit_price_p"]
             pivot_m_client = _pb.get("pivot_m_client")
             if pivot_m_client is None:
-                pivot_m_client = _yearly_monthly_pivot(
+                pivot_m_client = cached_get_yearly_monthly_pivot(
                     df_client_filtered, all_months, years
                 )
                 _cb["pivot_m_client"] = pivot_m_client
@@ -19901,19 +19956,25 @@ def _dash_filter_and_tabs_fragment() -> None:
                     st.markdown("---")
                     st.markdown(f"<div class='sub-header dashboard-tab-panel-head'>📦 [{selected_client}] 품목별 상세 분석</div>", unsafe_allow_html=True)
 
-                    client_available_items = sorted(df_client_filtered["품목명"].unique())
+                    client_available_items = _dash_sorted_unique_str(
+                        df_client_filtered["품목명"]
+                    ) if "품목명" in df_client_filtered.columns else []
                     if client_available_items:
                         item_ratios = {}
                         if not df_client_filtered.empty:
                             latest_dt_c = df_client_filtered["매출일_dt"].max()
                             if pd.notnull(latest_dt_c):
-                                latest_ym = latest_dt_c.strftime("%Y-%m")
-                                df_cm = df_client_filtered[df_client_filtered["매출일_dt"].dt.strftime("%Y-%m") == latest_ym]
+                                # strftime 전체열 대신 period 비교 (품목 로딩 체감 개선)
+                                latest_period = latest_dt_c.to_period("M")
+                                df_cm = df_client_filtered[
+                                    df_client_filtered["매출일_dt"].dt.to_period("M")
+                                    == latest_period
+                                ]
                                 tot_sales = df_cm["매출액"].sum()
                                 if tot_sales > 0:
-                                    grp = df_cm.groupby("품목명")["매출액"].sum()
+                                    grp = df_cm.groupby("품목명", sort=False)["매출액"].sum()
                                     for item, val in grp.items():
-                                        item_ratios[item] = (val / tot_sales) * 100
+                                        item_ratios[str(item)] = (val / tot_sales) * 100
                         def format_item_with_ratio(item_name):
                             pct = item_ratios.get(item_name, 0.0)
                             return f"{item_name} (당월 {pct:.1f}%)"
