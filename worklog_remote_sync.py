@@ -21,6 +21,8 @@ import subprocess
 import time
 from typing import Any, Dict, List, Optional, Tuple
 
+from datetime import date
+
 import requests
 
 _DAY_RE = re.compile(r"^20\d{2}-\d{2}-\d{2}\.xlsx$")
