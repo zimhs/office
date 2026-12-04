@@ -8599,18 +8599,72 @@ def _dash_inject_sticky_resync_script(*, force: bool = False) -> None:
     )
 
 
+def _dash_tab_limit() -> int:
+    return 12 if _is_streamlit_cloud() else 15
+
+
+def _dash_stale_tabs_set() -> set[int]:
+    raw = st.session_state.get("_dash_stale_tabs")
+    if isinstance(raw, set):
+        return raw
+    if isinstance(raw, (list, tuple)):
+        out = {int(i) for i in raw}
+        st.session_state["_dash_stale_tabs"] = out
+        return out
+    out: set[int] = set()
+    st.session_state["_dash_stale_tabs"] = out
+    return out
+
+
+def _dash_mark_tabs_stale(indices) -> None:
+    """필터 변경 후 아직 새 내용으로 안 그린 탭. 이 탭만 클릭 시 remount."""
+    stale = {int(i) for i in (indices or []) if i is not None}
+    limit = _dash_tab_limit()
+    stale = {i for i in stale if 0 <= i <= limit}
+    st.session_state["_dash_stale_tabs"] = stale
+    st.session_state["_dash_filter_changed_flag"] = bool(stale)
+    _dash_sync_stale_tabs_js()
+
+
+def _dash_clear_tab_stale(tab_idx: int) -> None:
+    stale = _dash_stale_tabs_set()
+    if int(tab_idx) in stale:
+        stale.discard(int(tab_idx))
+        st.session_state["_dash_filter_changed_flag"] = bool(stale)
+
+
+def _dash_sync_stale_tabs_js() -> None:
+    """탭 클릭 JS에 stale 맵만 넘긴다. 로고·레이아웃 없음."""
+    stale = sorted(_dash_stale_tabs_set())
+    stale_js = ",".join(f"{i}:1" for i in stale)
+    components.html(
+        f"""
+        <script>
+        window.parent.__dashTabsSkipped = {"true" if stale else "false"};
+        window.parent.__dashStaleTabs = {{{stale_js}}};
+        </script>
+        """,
+        height=0,
+    )
+
+
 def _dash_note_filter_change_for_heavy_tabs() -> bool:
     """상단 필터가 바뀐 run이면 True. heavy 탭 defer 판단용 플래그도 갱신."""
     sig = _dash_top_filter_sig_now()
     prev = st.session_state.get("_dash_filter_sig_heavy")
     changed = prev is not None and prev != sig
     st.session_state["_dash_filter_sig_heavy"] = sig
-    st.session_state["_dash_filter_changed_flag"] = changed
+    if changed:
+        active = _dash_active_tab_idx()
+        stale = set(range(0, _dash_tab_limit() + 1))
+        if active is not None:
+            stale.discard(int(active))
+        st.session_state["_dash_stale_tabs"] = stale
+        st.session_state["_dash_filter_changed_flag"] = True
+    else:
+        # 이미 그린 탭은 stale에서 빠진 상태 유지 — 전역 flag만 stale 유무로
+        st.session_state["_dash_filter_changed_flag"] = bool(_dash_stale_tabs_set())
     return changed
-
-
-def _dash_tab_limit() -> int:
-    return 12 if _is_streamlit_cloud() else 15
 
 
 def _dash_parse_tab_idx(raw) -> int | None:
@@ -8656,6 +8710,8 @@ def _dash_tab_is_open(tab_idx: int) -> bool:
 def _dash_force_open_tab(tab_idx: int) -> None:
     st.session_state["_dash_seen_tab"] = int(tab_idx)
     st.session_state[f"_dash_force_tab_{int(tab_idx)}"] = True
+    # 이 탭은 이번 run에서 새로 그리므로 stale에서 바로 제외(이후 탭 이동 remount 방지)
+    _dash_clear_tab_stale(tab_idx)
 
 
 def _dash_remember_tab(tab_idx: int) -> None:
@@ -8721,10 +8777,17 @@ def _dash_restore_session_keys(store_key: str) -> None:
 
 
 def _dash_skip_inactive_on_filter(tab_idx: int) -> bool:
-    """상단 필터가 바뀐 실행만 다른 탭을 건너뛴다. 탭 이동은 이미 그린 화면을 연다."""
-    if not st.session_state.get("_dash_filter_changed_flag"):
-        return False
+    """필터 이후 아직 안 그린(stale) 비활성 탭만 건너뛴다.
+
+    한 번 그린 탭은 stale에서 빠져 네이티브 탭 전환만 한다(remount 지연 없음).
+    """
     if _dash_tab_is_open(tab_idx):
+        _dash_clear_tab_stale(tab_idx)
+        return False
+    stale = _dash_stale_tabs_set()
+    if stale:
+        return int(tab_idx) in stale
+    if not st.session_state.get("_dash_filter_changed_flag"):
         return False
     return True
 
@@ -8921,10 +8984,12 @@ def _dash_replay_open_tab(selected_staff, selected_client, selected_item) -> Non
         targets.update((1, 2))
     if not targets:
         return
-    # 다른 탭은 다음에 열 때 새 필터로 remount
-    st.session_state["_dash_filter_changed_flag"] = True
-    _dash_mark_tabs_skipped(True)
+    # 관련 탭·기타 탭을 stale로 — 이미 연 탭만 즉시 다시 그리고, 나머지는 첫 클릭 1회만 remount
     active = _dash_active_tab_idx()
+    stale = set(range(0, _dash_tab_limit() + 1))
+    if active is not None:
+        stale.discard(int(active))
+    _dash_mark_tabs_stale(stale)
     if active is None or int(active) not in targets:
         st.session_state.pop("_dash_repaint_queue", None)
         return
@@ -8971,12 +9036,8 @@ def _dash_click_repaint_tabs(indices: list[int]) -> None:
 
 
 def _dash_should_defer_light_tab(tab_idx: int) -> bool:
-    """상단 필터가 바뀌었고 보고 있지 않은 지도·재고·수익성만 건너뛴다."""
-    if not st.session_state.get("_dash_filter_changed_flag"):
-        return False
-    if _dash_tab_is_open(tab_idx):
-        return False
-    return True
+    """stale·비활성인 지도·재고·수익성만 건너뛴다."""
+    return _dash_skip_inactive_on_filter(tab_idx)
 
 
 def _dash_defer_light_tab_stub(title: str, tab_idx: int) -> None:
@@ -8984,12 +9045,12 @@ def _dash_defer_light_tab_stub(title: str, tab_idx: int) -> None:
 
 
 def _dash_should_defer_heavy_tab(tab_idx: int) -> bool:
-    """상단 필터가 바뀌었고 보고 있지 않은 업무일지·시장조사·메일만 건너뛴다.
+    """stale·비활성인 업무일지·시장조사·메일만 건너뛴다.
 
     새로고침마다 활성 탭만 그리면 remount 레이스로 시장조사·메일이 빈 화면이 된다.
     평소에는 세 탭을 모두 그려 두고, 필터 변경 시에만 stub → 탭 클릭 remount.
     """
-    if st.session_state.get("_dash_filter_changed_flag") and not _dash_tab_is_open(tab_idx):
+    if _dash_skip_inactive_on_filter(tab_idx):
         return True
     mounted = st.session_state.setdefault("_dash_heavy_mounted", {})
     for i in (_DASH_TAB_WORKLOG, _DASH_TAB_MARKET, _DASH_TAB_LETTER):
@@ -9005,31 +9066,35 @@ def _dash_defer_heavy_stub(title: str, tab_idx: int, backup_key: str, prefixes: 
 
 
 def _dash_mark_tabs_skipped(skipped: bool) -> None:
-    """필터로 다른 탭을 비운 실행만 탭 클릭이 다시 그리게 한다."""
-    components.html(
-        f"""
-        <script>
-        window.parent.__dashTabsSkipped = {"true" if skipped else "false"};
-        </script>
-        """,
-        height=0,
-    )
+    """호환용. skipped=True면 활성 제외 전부 stale, False면 stale 비움."""
+    if skipped:
+        active = _dash_active_tab_idx()
+        stale = set(range(0, _dash_tab_limit() + 1))
+        if active is not None:
+            stale.discard(int(active))
+        _dash_mark_tabs_stale(stale)
+    else:
+        _dash_mark_tabs_stale(())
 
 
 def _dash_install_tab_opener() -> None:
-    """탭 클릭 리스너는 부모 문서에 둔다. 필터 fragment 재실행에는 다시 넣지 않는다."""
+    """탭 클릭 리스너는 부모 문서에 둔다. 필터 fragment 재실행에는 다시 넣지 않는다.
+
+    stale 탭만 remount. 이미 그린 탭은 네이티브 전환만(한 박자 지연 제거).
+    """
     components.html(
         """
         <script>
         (function () {
           var doc = window.parent.document;
-          if (doc.__dashReloadGuardVer === 27) return;
+          if (doc.__dashReloadGuardVer === 28) return;
           var s = doc.createElement("script");
           s.textContent = [
             "(function(){",
-            "if (document.__dashReloadGuardVer === 27) return;",
-            "document.__dashReloadGuardVer = 27;",
+            "if (document.__dashReloadGuardVer === 28) return;",
+            "document.__dashReloadGuardVer = 28;",
             "window.__dashHeavyTabs=window.__dashHeavyTabs||{9:1,10:1,11:1};",
+            "window.__dashStaleTabs=window.__dashStaleTabs||{};",
             "var origClick=HTMLElement.prototype.click;",
             "HTMLElement.prototype.click=function(){",
             "try{",
@@ -9038,8 +9103,8 @@ def _dash_install_tab_opener() -> None:
             "}catch(eG){}",
             "return origClick.apply(this, arguments);",
             "};",
-            "if (document.__dashActiveTabCookieVer >= 25) return;",
-            "document.__dashActiveTabCookieVer = 25;",
+            "if (document.__dashActiveTabCookieVer >= 26) return;",
+            "document.__dashActiveTabCookieVer = 26;",
             "function clickRemount(idx){",
             "var btn=document.querySelector('[class*=\\"st-key-_dash_reload_tab_'+idx+'\\"] button');",
             "if(!btn) return false; try{btn.click();}catch(e){} return true;",
@@ -9053,10 +9118,13 @@ def _dash_install_tab_opener() -> None:
             "document.cookie='dash_active_tab='+idx+'; path=/; max-age=31536000; SameSite=Lax';",
             "window.__dashPendingTab=idx;",
             "var now=Date.now(); var prev=window.__dashTabClickAt||{};",
-            "if(prev.idx===idx && now-(prev.t||0)<800) return;",
+            "if(prev.idx===idx && now-(prev.t||0)<400) return;",
             "window.__dashTabClickAt={idx:idx,t:now};",
-            "if(!window.__dashTabsSkipped) return;",
-            "setTimeout(function(){clickRemount(idx);},40);",
+            "var stale=window.__dashStaleTabs||{};",
+            "if(!stale[idx]) return;",
+            "try{delete stale[idx]; window.__dashStaleTabs=stale;",
+            "window.__dashTabsSkipped=!!Object.keys(stale).length;}catch(eS){}",
+            "setTimeout(function(){clickRemount(idx);},0);",
             "}",
             "function flushPendingTab(ev){",
             "var idx=window.__dashPendingTab;",
@@ -18334,7 +18402,8 @@ def _dash_filter_and_tabs_fragment() -> None:
         st.sidebar.error(f"PPT 생성 오류: {exc}")
     # 담당자·거래처·품목 필터가 바뀌면 보고 있는 관련 탭만 다시 그린다. 나머지는 탭 이동 때 연다.
     _dash_note_filter_change_for_heavy_tabs()
-    _dash_mark_tabs_skipped(bool(st.session_state.get("_dash_filter_changed_flag")))
+    # stale 맵만 JS에 동기화(이미 그린 탭은 remount 하지 않음 → 탭 이동 즉시 표시)
+    _dash_sync_stale_tabs_js()
     _DASH_CLOUD_TABS = _dash_cloud_merged_tabs()
     _biz_local = not _is_streamlit_cloud()
     _dash_tab_labels = [
@@ -18371,7 +18440,7 @@ def _dash_filter_and_tabs_fragment() -> None:
     # sticky/plotly 스크립트: 필터 rerun마다 재주입하면 로딩감 증가 → 버전 1회만 (맥·iPad 동일, UI 무손실)
     # 활성 탭 cookie 스크립트도 1회만 (리스너는 parent document에 유지)
     _STICKY_INJECT_VER = 101
-    _ACTIVE_TAB_INJECT_VER = 23
+    _ACTIVE_TAB_INJECT_VER = 24
     if st.session_state.pop("_dash_after_drive_boot", False):
         st.session_state["_dash_sticky_inject_ver"] = None
     if st.session_state.get("_dash_sticky_inject_ver") != _STICKY_INJECT_VER:
@@ -22897,9 +22966,11 @@ def _dash_filter_and_tabs_fragment() -> None:
                     st.error(f"사업계획서 탭 오류: {_bpr_err}")
 
     _dash_inject_filter_select_script_for_run()
+    # 탭 본문 그린 뒤 stale 재동기화 — 방금 연 탭은 다음 클릭부터 즉시 전환
+    _dash_sync_stale_tabs_js()
     # 로컬·Cloud 공통: fragment/탭 전환·heavy 로드 후 고정바 1회 재동기화
     _dash_inject_sticky_resync_script(
-        force=not bool(st.session_state.get("_dash_filter_changed_flag"))
+        force=not bool(_dash_stale_tabs_set())
     )
     st.session_state["_dash_full_tabs_once"] = True
 
