@@ -18587,7 +18587,7 @@ def _dash_filter_and_tabs_fragment() -> None:
 
                     st.markdown("---")
                     st.markdown(
-                        "<div class='sub-header dashboard-tab-panel-head'>🍩 당해년도 매출 비중 도넛 · 거래처 순위 (월 선택)</div>",
+                        "<div class='sub-header dashboard-tab-panel-head'>🍩 당해년도 매출 비중 도넛 (월 선택)</div>",
                         unsafe_allow_html=True,
                     )
 
@@ -18866,71 +18866,6 @@ def _dash_filter_and_tabs_fragment() -> None:
                                                 height=_DONUT_H,
                                             )
 
-                            # 아래: 선택 월 매출 100만원 이상 거래처 · 월 헤더 클릭
-                            _MIN_RANK_SALES_MANWON = 100  # 표 단위=만원
-                            st.markdown("---")
-                            with st.container():
-                                st.markdown("<div class='top30-section-flag' style='display:none'></div>", unsafe_allow_html=True)
-                                st.markdown(
-                                    "<div class='sub-header dashboard-tab-panel-head'>"
-                                    "🏆 당해년도 거래처 실적 (선택 월 매출 100만원 이상) · 월 헤더 클릭"
-                                    "</div>",
-                                    unsafe_allow_html=True,
-                                )
-                                pvt_curr = _scale_sales_money(
-                                    df_curr_year.pivot_table(index="거래처", columns="월", values="매출액", aggfunc="sum").fillna(0) / 10000
-                                )
-                                pvt_curr = pvt_curr.reindex(columns=all_months, fill_value=0)
-                                if rank_m in pvt_curr.columns:
-                                    pvt_curr = pvt_curr.sort_values(by=rank_m, ascending=False)
-                                    pvt_rank = pvt_curr[pvt_curr[rank_m] >= _MIN_RANK_SALES_MANWON]
-                                else:
-                                    pvt_rank = pvt_curr
-                                _rank_n = int(len(pvt_rank))
-                                st.markdown(
-                                    f"<div style='font-size: 14px; font-weight: 600; color: #334155; margin: 0 0 8px; min-height: 22px; line-height: 1.4;'>"
-                                    f"🥇 [{html.escape(rank_month_label)} 기준] 매출 {_MIN_RANK_SALES_MANWON}만원 이상 거래처 "
-                                    f"<span style='color:#2563EB;'>{_rank_n}곳</span> ({_vat_lbl}, 만원)"
-                                    f"<span style='font-size:12px;font-weight:500;color:#64748B;margin-left:8px;'>"
-                                    f"{'← 표 헤더 월 클릭' if is_touch_ui() else '← 표 헤더 월 클릭 (위 월 버튼과 연동)'}"
-                                    f"</span></div>",
-                                    unsafe_allow_html=True,
-                                )
-                                if pvt_rank.empty:
-                                    st.info(
-                                        f"{rank_month_label} 기준 매출 {_MIN_RANK_SALES_MANWON}만원 이상 거래처가 없습니다."
-                                    )
-                                else:
-                                    top30_pvt = pvt_rank.reset_index()
-                                    top30_pvt.index = range(1, len(top30_pvt) + 1)
-                                    top30_pvt_disp = get_display_df_with_sum(top30_pvt, sum_label="합계", text_cols=["거래처"])
-                                    fmt_dict = {m: "{:,.0f}" for m in all_months}
-                                    styled_top30 = style_with_sum(top30_pvt_disp, fmt_dict, "Blues", subset_cols=all_months, axis=0)
-                                    if rank_m in all_months:
-                                        styled_top30 = styled_top30.apply(
-                                            lambda s: ['color: #B91C1C; font-weight: bold; background-color: #DBEAFE;'] * len(s),
-                                            subset=[rank_m],
-                                            axis=0
-                                        )
-                                    _rank_table_h = min(720, max(_TOP30_H, 52 + 28 * min(_rank_n + 1, 24)))
-                                    _dash_label_with_xlsx(
-                                        f"<div style='font-size:14px;font-weight:700;color:#334155;margin:0 0 6px'>"
-                                        f"🥇 [{html.escape(rank_month_label)} 기준] 매출 {_MIN_RANK_SALES_MANWON}만원 이상 "
-                                        f"{_rank_n}곳</div>",
-                                        key="t1_top30",
-                                        styler=styled_top30,
-                                        file_name="T1_거래처순위_100만원이상.xlsx",
-                                        sheet="100만원이상",
-                                    )
-                                    render_frozen_styler_html(
-                                        styled_top30,
-                                        height=_rank_table_h,
-                                        freeze_left_n=2,
-                                        freeze_widths=[44, 160],
-                                        clickable_cols=all_months,
-                                        query_param="top30_month",
-                                        active_col=rank_m,
-                                    )
                         else:
                             st.info("당해년도 매출 데이터가 없습니다.")
                     st.markdown("---")
@@ -19240,6 +19175,83 @@ def _dash_filter_and_tabs_fragment() -> None:
                                                 create_stacked_bar_chart(sub_item_pivot, title_text="", y_suffix=y_suf_sub, y_format=y_fmt_sub),
                                                 use_container_width=True, key="ind_client_sub_chart"
                                             )
+                    st.markdown("---")
+                    # 당해년도 거래처 실적(100만원 이상) — 전월 대비 바로 위
+                    if not df_base.empty and "연도" in df_base.columns and "매출일_dt" in df_base.columns:
+                        current_year_str = str(df_base["연도"].max())
+                        df_curr_year_rank = df_base[df_base["연도"] == current_year_str]
+                        if not df_curr_year_rank.empty:
+                            latest_dt_rank = df_curr_year_rank["매출일_dt"].max()
+                            latest_m_rank = latest_dt_rank.strftime("%m월")
+                            if "top30_month" not in st.session_state:
+                                st.session_state["top30_month"] = latest_m_rank
+                            rank_m = st.session_state.get("top30_month", latest_m_rank)
+                            if rank_m not in all_months:
+                                rank_m = latest_m_rank
+                            rank_month_label = f"{current_year_str}년 {rank_m}"
+                            _MIN_RANK_SALES_MANWON = 100  # 표 단위=만원
+                            with st.container():
+                                st.markdown("<div class='top30-section-flag' style='display:none'></div>", unsafe_allow_html=True)
+                                st.markdown(
+                                    "<div class='sub-header dashboard-tab-panel-head'>"
+                                    "🏆 당해년도 거래처 실적 (선택 월 매출 100만원 이상) · 월 헤더 클릭"
+                                    "</div>",
+                                    unsafe_allow_html=True,
+                                )
+                                pvt_curr = _scale_sales_money(
+                                    df_curr_year_rank.pivot_table(index="거래처", columns="월", values="매출액", aggfunc="sum").fillna(0) / 10000
+                                )
+                                pvt_curr = pvt_curr.reindex(columns=all_months, fill_value=0)
+                                if rank_m in pvt_curr.columns:
+                                    pvt_curr = pvt_curr.sort_values(by=rank_m, ascending=False)
+                                    pvt_rank = pvt_curr[pvt_curr[rank_m] >= _MIN_RANK_SALES_MANWON]
+                                else:
+                                    pvt_rank = pvt_curr
+                                _rank_n = int(len(pvt_rank))
+                                st.markdown(
+                                    f"<div style='font-size: 14px; font-weight: 600; color: #334155; margin: 0 0 8px; min-height: 22px; line-height: 1.4;'>"
+                                    f"🥇 [{html.escape(rank_month_label)} 기준] 매출 {_MIN_RANK_SALES_MANWON}만원 이상 거래처 "
+                                    f"<span style='color:#2563EB;'>{_rank_n}곳</span> ({_vat_lbl}, 만원)"
+                                    f"<span style='font-size:12px;font-weight:500;color:#64748B;margin-left:8px;'>"
+                                    f"{'← 표 헤더 월 클릭' if is_touch_ui() else '← 표 헤더 월 클릭 (위 월 버튼과 연동)'}"
+                                    f"</span></div>",
+                                    unsafe_allow_html=True,
+                                )
+                                if pvt_rank.empty:
+                                    st.info(
+                                        f"{rank_month_label} 기준 매출 {_MIN_RANK_SALES_MANWON}만원 이상 거래처가 없습니다."
+                                    )
+                                else:
+                                    top30_pvt = pvt_rank.reset_index()
+                                    top30_pvt.index = range(1, len(top30_pvt) + 1)
+                                    top30_pvt_disp = get_display_df_with_sum(top30_pvt, sum_label="합계", text_cols=["거래처"])
+                                    fmt_dict = {m: "{:,.0f}" for m in all_months}
+                                    styled_top30 = style_with_sum(top30_pvt_disp, fmt_dict, "Blues", subset_cols=all_months, axis=0)
+                                    if rank_m in all_months:
+                                        styled_top30 = styled_top30.apply(
+                                            lambda s: ['color: #B91C1C; font-weight: bold; background-color: #DBEAFE;'] * len(s),
+                                            subset=[rank_m],
+                                            axis=0
+                                        )
+                                    _rank_table_h = min(720, max(_TOP30_H, 52 + 28 * min(_rank_n + 1, 24)))
+                                    _dash_label_with_xlsx(
+                                        f"<div style='font-size:14px;font-weight:700;color:#334155;margin:0 0 6px'>"
+                                        f"🥇 [{html.escape(rank_month_label)} 기준] 매출 {_MIN_RANK_SALES_MANWON}만원 이상 "
+                                        f"{_rank_n}곳</div>",
+                                        key="t1_top30",
+                                        styler=styled_top30,
+                                        file_name="T1_거래처순위_100만원이상.xlsx",
+                                        sheet="100만원이상",
+                                    )
+                                    render_frozen_styler_html(
+                                        styled_top30,
+                                        height=_rank_table_h,
+                                        freeze_left_n=2,
+                                        freeze_widths=[44, 160],
+                                        clickable_cols=all_months,
+                                        query_param="top30_month",
+                                        active_col=rank_m,
+                                    )
                     st.markdown("---")
                     if not df_base.empty and '매출일_dt' in df_base.columns:
                         latest_period = df_base["매출일_dt"].dt.to_period("M").max()
