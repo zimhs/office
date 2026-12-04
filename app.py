@@ -16364,9 +16364,10 @@ def inject_top30_month_bridge():
                     try {
                         var d = e.data;
                         if (!d || d.type !== "dashboard-top30-month" || !d.month) return;
+                        var param = d.param || "top30_month";
                         var url2 = new URL(win.location.href);
-                        if (url2.searchParams.get("top30_month") === String(d.month)) return;
-                        url2.searchParams.set("top30_month", String(d.month));
+                        if (url2.searchParams.get(param) === String(d.month)) return;
+                        url2.searchParams.set(param, String(d.month));
                         win.location.href = url2.toString();
                     } catch (err) {}
                 });
@@ -16712,55 +16713,58 @@ def render_frozen_styler_html(
             return block
         table_html = re.sub(r"<thead>.*?</thead>", _link_thead, table_html, count=1, flags=re.DOTALL)
         # iframe 중첩 시 parent만으로는 누락될 수 있어 top까지 postMessage + 직접 URL 이동
-        click_js = """
+        # query_param: 도넛=top30_month, 거래처실적=t1_rank_month 등 분리
+        _qp_js = json.dumps(str(query_param))
+        click_js = f"""
         <script>
-        (function () {
-            function applyMonth(month) {
+        (function () {{
+            var QP = {_qp_js};
+            function applyMonth(month) {{
                 if (!month) return;
-                var payload = { type: "dashboard-top30-month", month: String(month) };
+                var payload = {{ type: "dashboard-top30-month", month: String(month), param: QP }};
                 var w = window;
-                while (w) {
-                    try { w.postMessage(payload, "*"); } catch (e0) {}
-                    try {
+                while (w) {{
+                    try {{ w.postMessage(payload, "*"); }} catch (e0) {{}}
+                    try {{
                         if (w === w.top) break;
                         w = w.parent;
-                    } catch (e1) { break; }
-                }
-                try {
+                    }} catch (e1) {{ break; }}
+                }}
+                try {{
                     var topWin = window.top || window.parent || window;
                     var url2 = new URL(topWin.location.href);
-                    if (url2.searchParams.get("top30_month") === String(month)) {
+                    if (url2.searchParams.get(QP) === String(month)) {{
                         /* 같은 월 재클릭이어도 정렬 강제 반영 */
                         url2.searchParams.set("_top30_ts", String(Date.now()));
-                    }
-                    url2.searchParams.set("top30_month", String(month));
+                    }}
+                    url2.searchParams.set(QP, String(month));
                     topWin.location.href = url2.toString();
-                } catch (err) {}
-            }
-            function bind(el) {
+                }} catch (err) {{}}
+            }}
+            function bind(el) {{
                 if (!el || el.__top30Bound) return;
                 el.__top30Bound = true;
-                el.addEventListener("click", function (e) {
+                el.addEventListener("click", function (e) {{
                     e.preventDefault();
                     e.stopPropagation();
                     var m = el.getAttribute("data-top30-month");
-                    if (!m && el.closest) {
+                    if (!m && el.closest) {{
                         var host = el.closest("[data-top30-month]");
                         if (host) m = host.getAttribute("data-top30-month");
-                    }
+                    }}
                     applyMonth(m);
-                }, true);
-            }
+                }}, true);
+            }}
             document.querySelectorAll("a[data-top30-month]").forEach(bind);
             /* 앵커 클릭이 막힐 때 th 전체 클릭으로도 동작 */
-            document.querySelectorAll("thead th").forEach(function (th) {
+            document.querySelectorAll("thead th").forEach(function (th) {{
                 var a = th.querySelector("a[data-top30-month]");
                 if (!a) return;
                 th.style.cursor = "pointer";
                 th.setAttribute("data-top30-month", a.getAttribute("data-top30-month"));
                 bind(th);
-            });
-        })();
+            }});
+        }})();
         </script>
         """
     # 영업종합요약 st.dataframe(히트맵)과 동일 계열 글꼴·크기
@@ -18597,7 +18601,7 @@ def _dash_filter_and_tabs_fragment() -> None:
                         if not df_curr_year.empty:
                             latest_dt = df_curr_year["매출일_dt"].max()
                             latest_m = latest_dt.strftime("%m월")
-                            # 월 선택 → 도넛·순위 공통 기준 (집계 로직 무손실)
+                            # 월 선택 → 도넛 전용 (거래처 실적 월과 분리)
                             inject_top30_month_bridge()
                             if "top30_month" not in st.session_state:
                                 st.session_state["top30_month"] = latest_m
@@ -18613,22 +18617,25 @@ def _dash_filter_and_tabs_fragment() -> None:
                                 pass
                             if st.session_state.get("top30_month") not in all_months:
                                 st.session_state["top30_month"] = latest_m
-                            rank_m = st.session_state["top30_month"]
-                            rank_month_label = f"{current_year_str}년 {rank_m}"
+                            donut_m = st.session_state["top30_month"]
+                            donut_month_label = f"{current_year_str}년 {donut_m}"
+                            # 하위 도넛/업종 표 호환용 별칭
+                            rank_m = donut_m
+                            rank_month_label = donut_month_label
                             _TOP30_H = 460
                             _DONUT_H = 420
 
-                            # 공통 월 선택 (도넛·상위30 공유)
+                            # 도넛 전용 월 선택
                             st.markdown(
                                 f"<div style='font-size:13px;font-weight:600;color:#334155;margin:0 0 6px;'>"
-                                f"📅 기준 월 · [{html.escape(rank_month_label)}]"
+                                f"📅 도넛 기준 월 · [{html.escape(donut_month_label)}]"
                                 f"<span style='font-size:12px;font-weight:500;color:#64748B;margin-left:8px;'>"
-                                f"{'← 월 선택' if is_touch_ui() else '← 월 버튼 또는 아래 표 헤더 클릭'}"
+                                f"{'← 월 선택' if is_touch_ui() else '← 월 버튼 또는 업종 표 행 클릭'}"
                                 f"</span></div>",
                                 unsafe_allow_html=True,
                             )
                             if is_touch_ui():
-                                _m_idx = all_months.index(rank_m) if rank_m in all_months else 0
+                                _m_idx = all_months.index(donut_m) if donut_m in all_months else 0
 
                                 def _on_top30_month_select() -> None:
                                     picked = st.session_state.get("top30_month_select")
@@ -18639,7 +18646,7 @@ def _dash_filter_and_tabs_fragment() -> None:
                                         pass
 
                                 st.selectbox(
-                                    "기준 월",
+                                    "도넛 기준 월",
                                     all_months,
                                     index=_m_idx,
                                     key="top30_month_select",
@@ -18660,21 +18667,23 @@ def _dash_filter_and_tabs_fragment() -> None:
                                         st.button(
                                             _m,
                                             key=f"top30_month_btn_{_m}",
-                                            type="primary" if _m == rank_m else "secondary",
+                                            type="primary" if _m == donut_m else "secondary",
                                             width="stretch",
                                             on_click=_on_top30_month_btn,
                                             args=(_m,),
                                         )
-                            rank_m = st.session_state["top30_month"]
-                            rank_month_label = f"{current_year_str}년 {rank_m}"
+                            donut_m = st.session_state["top30_month"]
+                            donut_month_label = f"{current_year_str}년 {donut_m}"
+                            rank_m = donut_m
+                            rank_month_label = donut_month_label
 
                             # 위: 도넛 3개 ①전체 업종비중 ②업종→제품 ③제품→업종
                             st.markdown(
                                 f"<div style='font-size:14px;font-weight:700;color:#334155;margin:10px 0 8px;'>"
-                                f"🍩 [{html.escape(rank_month_label)}] 매출 비중 도넛 (전체 · 업종→제품 · 제품→업종)</div>",
+                                f"🍩 [{html.escape(donut_month_label)}] 매출 비중 도넛 (전체 · 업종→제품 · 제품→업종)</div>",
                                 unsafe_allow_html=True,
                             )
-                            df_rank_month = df_curr_year[df_curr_year["월"] == rank_m].copy()
+                            df_rank_month = df_curr_year[df_curr_year["월"] == donut_m].copy()
                             if "업종" in df_rank_month.columns:
                                 df_rank_month["업종"] = df_rank_month["업종"].map(_normalize_industry_label)
                             d_all, d_ind_item, d_item_ind = st.columns(3)
@@ -19176,28 +19185,91 @@ def _dash_filter_and_tabs_fragment() -> None:
                                                 use_container_width=True, key="ind_client_sub_chart"
                                             )
                     st.markdown("---")
-                    # 당해년도 거래처 실적(100만원 이상) — 전월 대비 바로 위
+                    # 당해년도 거래처 실적(100만원 이상) — 전월 대비 바로 위 · 월 선택은 도넛과 분리
                     if not df_base.empty and "연도" in df_base.columns and "매출일_dt" in df_base.columns:
                         current_year_str = str(df_base["연도"].max())
                         df_curr_year_rank = df_base[df_base["연도"] == current_year_str]
                         if not df_curr_year_rank.empty:
                             latest_dt_rank = df_curr_year_rank["매출일_dt"].max()
                             latest_m_rank = latest_dt_rank.strftime("%m월")
-                            if "top30_month" not in st.session_state:
-                                st.session_state["top30_month"] = latest_m_rank
-                            rank_m = st.session_state.get("top30_month", latest_m_rank)
-                            if rank_m not in all_months:
-                                rank_m = latest_m_rank
+                            if "t1_rank_month" not in st.session_state:
+                                # 기존 top30_month가 있으면 초기값만 참고(이후 독립)
+                                _seed = st.session_state.get("top30_month", latest_m_rank)
+                                st.session_state["t1_rank_month"] = (
+                                    _seed if _seed in all_months else latest_m_rank
+                                )
+                            try:
+                                qp_rm = st.query_params.get("t1_rank_month", None)
+                                if isinstance(qp_rm, list):
+                                    qp_rm = qp_rm[0] if qp_rm else None
+                                if qp_rm is not None:
+                                    qp_rm = urllib.parse.unquote(str(qp_rm))
+                                    if qp_rm in all_months:
+                                        st.session_state["t1_rank_month"] = qp_rm
+                            except Exception:
+                                pass
+                            if st.session_state.get("t1_rank_month") not in all_months:
+                                st.session_state["t1_rank_month"] = latest_m_rank
+                            rank_m = st.session_state["t1_rank_month"]
                             rank_month_label = f"{current_year_str}년 {rank_m}"
                             _MIN_RANK_SALES_MANWON = 100  # 표 단위=만원
+                            _TOP30_H = 460
                             with st.container():
                                 st.markdown("<div class='top30-section-flag' style='display:none'></div>", unsafe_allow_html=True)
                                 st.markdown(
                                     "<div class='sub-header dashboard-tab-panel-head'>"
-                                    "🏆 당해년도 거래처 실적 (선택 월 매출 100만원 이상) · 월 헤더 클릭"
+                                    "🏆 당해년도 거래처 실적 (선택 월 매출 100만원 이상)"
                                     "</div>",
                                     unsafe_allow_html=True,
                                 )
+                                st.markdown(
+                                    f"<div style='font-size:13px;font-weight:600;color:#334155;margin:0 0 6px;'>"
+                                    f"📅 거래처 실적 기준 월 · [{html.escape(rank_month_label)}]"
+                                    f"<span style='font-size:12px;font-weight:500;color:#64748B;margin-left:8px;'>"
+                                    f"{'← 월 선택' if is_touch_ui() else '← 월 버튼 또는 표 헤더 클릭'}"
+                                    f"</span></div>",
+                                    unsafe_allow_html=True,
+                                )
+                                if is_touch_ui():
+                                    _rm_idx = all_months.index(rank_m) if rank_m in all_months else 0
+
+                                    def _on_t1_rank_month_select() -> None:
+                                        picked = st.session_state.get("t1_rank_month_select")
+                                        st.session_state["t1_rank_month"] = picked
+                                        try:
+                                            st.query_params["t1_rank_month"] = picked
+                                        except Exception:
+                                            pass
+
+                                    st.selectbox(
+                                        "거래처 실적 기준 월",
+                                        all_months,
+                                        index=_rm_idx,
+                                        key="t1_rank_month_select",
+                                        label_visibility="collapsed",
+                                        on_change=_on_t1_rank_month_select,
+                                    )
+                                else:
+                                    def _on_t1_rank_month_btn(m: str) -> None:
+                                        st.session_state["t1_rank_month"] = m
+                                        try:
+                                            st.query_params["t1_rank_month"] = m
+                                        except Exception:
+                                            pass
+
+                                    rm_cols = st.columns(12, gap="small")
+                                    for _i, _m in enumerate(all_months):
+                                        with rm_cols[_i]:
+                                            st.button(
+                                                _m,
+                                                key=f"t1_rank_month_btn_{_m}",
+                                                type="primary" if _m == rank_m else "secondary",
+                                                width="stretch",
+                                                on_click=_on_t1_rank_month_btn,
+                                                args=(_m,),
+                                            )
+                                rank_m = st.session_state["t1_rank_month"]
+                                rank_month_label = f"{current_year_str}년 {rank_m}"
                                 pvt_curr = _scale_sales_money(
                                     df_curr_year_rank.pivot_table(index="거래처", columns="월", values="매출액", aggfunc="sum").fillna(0) / 10000
                                 )
@@ -19209,7 +19281,7 @@ def _dash_filter_and_tabs_fragment() -> None:
                                     pvt_rank = pvt_curr
                                 _rank_n = int(len(pvt_rank))
                                 st.markdown(
-                                    f"<div style='font-size: 14px; font-weight: 600; color: #334155; margin: 0 0 8px; min-height: 22px; line-height: 1.4;'>"
+                                    f"<div style='font-size: 14px; font-weight: 600; color: #334155; margin: 8px 0 8px; min-height: 22px; line-height: 1.4;'>"
                                     f"🥇 [{html.escape(rank_month_label)} 기준] 매출 {_MIN_RANK_SALES_MANWON}만원 이상 거래처 "
                                     f"<span style='color:#2563EB;'>{_rank_n}곳</span> ({_vat_lbl}, 만원)"
                                     f"<span style='font-size:12px;font-weight:500;color:#64748B;margin-left:8px;'>"
@@ -19249,7 +19321,7 @@ def _dash_filter_and_tabs_fragment() -> None:
                                         freeze_left_n=2,
                                         freeze_widths=[44, 160],
                                         clickable_cols=all_months,
-                                        query_param="top30_month",
+                                        query_param="t1_rank_month",
                                         active_col=rank_m,
                                     )
                     st.markdown("---")
