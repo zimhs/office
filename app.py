@@ -8649,9 +8649,19 @@ def _dash_sync_stale_tabs_js() -> None:
 
 
 def _dash_note_filter_change_for_heavy_tabs() -> bool:
-    """상단 필터가 바뀐 run이면 True. heavy 탭 defer 판단용 플래그도 갱신."""
+    """상단 필터가 바뀐 run이면 True. heavy 탭 defer 판단용 플래그도 갱신.
+
+    재시작·첫 페인트(워밍) 중에는 stale를 걸지 않는다.
+    (위젯 하이드레이트로 sig가 한 번 바뀌며 다른 탭이 비는 문제 방지)
+    """
     sig = _dash_top_filter_sig_now()
     prev = st.session_state.get("_dash_filter_sig_heavy")
+    warmed = bool(st.session_state.get("_dash_tabs_warmed"))
+    if not warmed:
+        st.session_state["_dash_filter_sig_heavy"] = sig
+        st.session_state["_dash_stale_tabs"] = set()
+        st.session_state["_dash_filter_changed_flag"] = False
+        return False
     changed = prev is not None and prev != sig
     st.session_state["_dash_filter_sig_heavy"] = sig
     if changed:
@@ -8780,7 +8790,10 @@ def _dash_skip_inactive_on_filter(tab_idx: int) -> bool:
     """필터 이후 아직 안 그린(stale) 비활성 탭만 건너뛴다.
 
     한 번 그린 탭은 stale에서 빠져 네이티브 탭 전환만 한다(remount 지연 없음).
+    재시작 워밍 전에는 절대 건너뛰지 않아 모든 탭이 열린다.
     """
+    if not st.session_state.get("_dash_tabs_warmed"):
+        return False
     if _dash_tab_is_open(tab_idx):
         _dash_clear_tab_stale(tab_idx)
         return False
@@ -8984,6 +8997,9 @@ def _dash_replay_open_tab(selected_staff, selected_client, selected_item) -> Non
         targets.update((1, 2))
     if not targets:
         return
+    # 재시작 워밍 전에는 stale 금지(전 탭 유지)
+    if not st.session_state.get("_dash_tabs_warmed"):
+        return
     # 관련 탭·기타 탭을 stale로 — 이미 연 탭만 즉시 다시 그리고, 나머지는 첫 클릭 1회만 remount
     active = _dash_active_tab_idx()
     stale = set(range(0, _dash_tab_limit() + 1))
@@ -9047,9 +9063,16 @@ def _dash_defer_light_tab_stub(title: str, tab_idx: int) -> None:
 def _dash_should_defer_heavy_tab(tab_idx: int) -> bool:
     """stale·비활성인 업무일지·시장조사·메일만 건너뛴다.
 
-    새로고침마다 활성 탭만 그리면 remount 레이스로 시장조사·메일이 빈 화면이 된다.
-    평소에는 세 탭을 모두 그려 두고, 필터 변경 시에만 stub → 탭 클릭 remount.
+    재시작·워밍 전에는 세 탭을 모두 그린다(빈 화면 방지).
+    워밍 후 필터 변경 시에만 stub → 탭 클릭 remount.
     """
+    if not st.session_state.get("_dash_tabs_warmed"):
+        mounted = st.session_state.setdefault("_dash_heavy_mounted", {})
+        for i in (_DASH_TAB_WORKLOG, _DASH_TAB_MARKET, _DASH_TAB_LETTER):
+            mounted[i] = True
+        st.session_state["_dash_heavy_warmed"] = True
+        mounted[int(tab_idx)] = True
+        return False
     if _dash_skip_inactive_on_filter(tab_idx):
         return True
     mounted = st.session_state.setdefault("_dash_heavy_mounted", {})
@@ -22966,13 +22989,18 @@ def _dash_filter_and_tabs_fragment() -> None:
                     st.error(f"사업계획서 탭 오류: {_bpr_err}")
 
     _dash_inject_filter_select_script_for_run()
+    # 첫 전체 탭 페인트 완료 — 필터 최종 sig로 맞춰 다음 run이 stale로 비우지 않게 한다
+    st.session_state["_dash_filter_sig_heavy"] = _dash_top_filter_sig_now()
+    st.session_state["_dash_stale_tabs"] = set()
+    st.session_state["_dash_filter_changed_flag"] = False
+    st.session_state["_dash_tabs_warmed"] = True
+    st.session_state["_dash_full_tabs_once"] = True
     # 탭 본문 그린 뒤 stale 재동기화 — 방금 연 탭은 다음 클릭부터 즉시 전환
     _dash_sync_stale_tabs_js()
     # 로컬·Cloud 공통: fragment/탭 전환·heavy 로드 후 고정바 1회 재동기화
     _dash_inject_sticky_resync_script(
         force=not bool(_dash_stale_tabs_set())
     )
-    st.session_state["_dash_full_tabs_once"] = True
 
 
 _dash_tab_memory_fragment()
