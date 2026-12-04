@@ -8620,7 +8620,8 @@ def _dash_mark_tabs_stale(indices) -> None:
     """필터 변경 후 아직 새 내용으로 안 그린 탭. 이 탭만 클릭 시 remount."""
     stale = {int(i) for i in (indices or []) if i is not None}
     limit = _dash_tab_limit()
-    stale = {i for i in stale if 0 <= i <= limit}
+    # 견적·분기·사업계획(13–15)은 항상 페인트 — stale에 넣지 않음
+    stale = {i for i in stale if 0 <= i <= limit and i not in (13, 14, 15)}
     st.session_state["_dash_stale_tabs"] = stale
     st.session_state["_dash_filter_changed_flag"] = bool(stale)
     _dash_sync_stale_tabs_js()
@@ -8791,8 +8792,13 @@ def _dash_skip_inactive_on_filter(tab_idx: int) -> bool:
 
     한 번 그린 탭은 stale에서 빠져 네이티브 탭 전환만 한다(remount 지연 없음).
     재시작 워밍 전에는 절대 건너뛰지 않아 모든 탭이 열린다.
+    견적·분기·사업계획(13–15)은 빈 화면 방지로 항상 그린다.
     """
     if not st.session_state.get("_dash_tabs_warmed"):
+        return False
+    # 로컬 비즈 탭: skip 하면 클릭해도 빈 패널로 남는 경우가 있어 항상 페인트
+    if int(tab_idx) in (13, 14, 15):
+        _dash_clear_tab_stale(tab_idx)
         return False
     if _dash_tab_is_open(tab_idx):
         _dash_clear_tab_stale(tab_idx)
@@ -9103,38 +9109,51 @@ def _dash_mark_tabs_skipped(skipped: bool) -> None:
 def _dash_install_tab_opener() -> None:
     """탭 클릭 리스너는 부모 문서에 둔다. 필터 fragment 재실행에는 다시 넣지 않는다.
 
-    stale 탭만 remount. 이미 그린 탭은 네이티브 전환만(한 박자 지연 제거).
+    stale·빈 패널 탭만 remount. 이미 그린 탭은 네이티브 전환만(한 박자 지연 제거).
     """
     components.html(
         """
         <script>
         (function () {
           var doc = window.parent.document;
-          if (doc.__dashReloadGuardVer === 28) return;
+          if (doc.__dashReloadGuardVer === 29) return;
           var s = doc.createElement("script");
           s.textContent = [
             "(function(){",
-            "if (document.__dashReloadGuardVer === 28) return;",
-            "document.__dashReloadGuardVer = 28;",
+            "if (document.__dashReloadGuardVer === 29) return;",
+            "document.__dashReloadGuardVer = 29;",
             "window.__dashHeavyTabs=window.__dashHeavyTabs||{9:1,10:1,11:1};",
             "window.__dashStaleTabs=window.__dashStaleTabs||{};",
             "var origClick=HTMLElement.prototype.click;",
             "HTMLElement.prototype.click=function(){",
             "try{",
             "var host=this.closest&&this.closest('[class*=\\"st-key-_dash_reload_tab_\\"]');",
-            "if(host && !window.__dashTabsSkipped) return;",
+            "if(host && !window.__dashTabsSkipped && !window.__dashRemounting) return;",
             "}catch(eG){}",
             "return origClick.apply(this, arguments);",
             "};",
-            "if (document.__dashActiveTabCookieVer >= 26) return;",
-            "document.__dashActiveTabCookieVer = 26;",
+            "if (document.__dashActiveTabCookieVer >= 27) return;",
+            "document.__dashActiveTabCookieVer = 27;",
             "function clickRemount(idx){",
             "var btn=document.querySelector('[class*=\\"st-key-_dash_reload_tab_'+idx+'\\"] button');",
-            "if(!btn) return false; try{btn.click();}catch(e){} return true;",
+            "if(!btn) return false;",
+            "window.__dashRemounting=1;",
+            "try{btn.click();}catch(e){}",
+            "setTimeout(function(){window.__dashRemounting=0;},800);",
+            "return true;",
             "}",
             "function clickRemember(idx){",
             "var btn=document.querySelector('[class*=\\"st-key-_dash_remember_tab_'+idx+'\\"] button');",
             "if(!btn) return false; try{btn.click();}catch(e){} return true;",
+            "}",
+            "function panelLooksEmpty(idx){",
+            "try{",
+            "var panels=document.querySelectorAll('[role=\\"tabpanel\\"]');",
+            "var panel=panels[idx];",
+            "if(!panel) return true;",
+            "var t=(panel.innerText||'').trim();",
+            "return t.length<40;",
+            "}catch(eP){return false;}",
             "}",
             "function openTab(idx){",
             "if(idx<0) return;",
@@ -9144,7 +9163,8 @@ def _dash_install_tab_opener() -> None:
             "if(prev.idx===idx && now-(prev.t||0)<400) return;",
             "window.__dashTabClickAt={idx:idx,t:now};",
             "var stale=window.__dashStaleTabs||{};",
-            "if(!stale[idx]) return;",
+            "var need=!!stale[idx] || panelLooksEmpty(idx);",
+            "if(!need) return;",
             "try{delete stale[idx]; window.__dashStaleTabs=stale;",
             "window.__dashTabsSkipped=!!Object.keys(stale).length;}catch(eS){}",
             "setTimeout(function(){clickRemount(idx);},0);",
@@ -22989,13 +23009,16 @@ def _dash_filter_and_tabs_fragment() -> None:
                     st.error(f"사업계획서 탭 오류: {_bpr_err}")
 
     _dash_inject_filter_select_script_for_run()
-    # 첫 전체 탭 페인트 완료 — 필터 최종 sig로 맞춰 다음 run이 stale로 비우지 않게 한다
-    st.session_state["_dash_filter_sig_heavy"] = _dash_top_filter_sig_now()
-    st.session_state["_dash_stale_tabs"] = set()
-    st.session_state["_dash_filter_changed_flag"] = False
-    st.session_state["_dash_tabs_warmed"] = True
+    # 첫 워밍만 stale 초기화. 매 run마다 비우면 스킵된 탭(사업계획서 등)이 빈 채 remount가 막힌다.
+    if not st.session_state.get("_dash_tabs_warmed"):
+        st.session_state["_dash_filter_sig_heavy"] = _dash_top_filter_sig_now()
+        st.session_state["_dash_stale_tabs"] = set()
+        st.session_state["_dash_filter_changed_flag"] = False
+        st.session_state["_dash_tabs_warmed"] = True
+    else:
+        st.session_state["_dash_filter_changed_flag"] = bool(_dash_stale_tabs_set())
     st.session_state["_dash_full_tabs_once"] = True
-    # 탭 본문 그린 뒤 stale 재동기화 — 방금 연 탭은 다음 클릭부터 즉시 전환
+    # 탭 본문 그린 뒤 stale 재동기화 — 스킵된 탭은 클릭 시 remount
     _dash_sync_stale_tabs_js()
     # 로컬·Cloud 공통: fragment/탭 전환·heavy 로드 후 고정바 1회 재동기화
     _dash_inject_sticky_resync_script(
