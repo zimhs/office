@@ -18587,313 +18587,6 @@ def _dash_filter_and_tabs_fragment() -> None:
 
                     st.markdown("---")
                     st.markdown(
-                        f"<div class='sub-header dashboard-tab-panel-head'>🏭 업종별(분류별) 상세 분석 ({_vat_lbl})</div>",
-                        unsafe_allow_html=True,
-                    )
-
-                    if "업종" in df_base.columns:
-                        # 담당자 지정 UI와 동일 패턴 — 미분류 거래처를 표에서 골라 업종 지정
-                        _ind_editor_src = full_df if (full_df is not None and not full_df.empty) else df_base
-                        _render_industry_classification_editors(
-                            _ind_editor_src, ind_dict=industry_dict
-                        )
-
-                        available_industries = sorted(list(df_base["업종"].unique()))
-    
-                        if len(available_industries) == 1 and available_industries[0] == "미분류":
-                            st.info("💡 현재 모든 거래처가 '미분류' 상태입니다. 왼쪽 사이드바에서 '🏢 거래처 업종 분류 (CSV)' 파일을 업로드하시면 정확한 업종별 상세 분석이 가능합니다.")
-        
-                        if available_industries:
-                            ind_col1, ind_col2 = st.columns([1, 1])
-                            with ind_col1:
-                                selected_industry = st.selectbox("🔍 분석할 업종(분류) 선택", available_industries, key="industry_selectbox")
-                            with ind_col2:
-                                selected_ind_metric = st.radio("📊 분석 지표 선택", ["매출액 (만원)", "출고량", "총매출 대비 비중 (%)"], horizontal=True, key="industry_metric_radio")
-        
-                            ind_pivot = _dash_memo(
-                                "_dash_ind_pivot",
-                                (
-                                    selected_industry,
-                                    selected_ind_metric,
-                                    tuple(all_months),
-                                    tuple(str(y) for y in years),
-                                    str(start_date),
-                                    str(end_date),
-                                    sales_file_meta,
-                                    int(len(df_base)),
-                                ),
-                                lambda: _industry_pivot_compute(
-                                    df_base,
-                                    selected_industry,
-                                    selected_ind_metric,
-                                    all_months,
-                                    years,
-                                ),
-                            )
-            
-                            if "매출액" in selected_ind_metric:
-                                ind_pivot = _scale_sales_money(ind_pivot)
-                            ind_pivot_disp = get_display_df_with_sum(ind_pivot, "연간 합계")
-                            if "비중" in selected_ind_metric:
-                                _ind_styled = style_with_sum(ind_pivot_disp, "{:,.1f}%", "Purples", axis=None)
-                                y_suf_i, y_fmt_i = "%", ",.1f"
-                                _ind_tbl_key = "ind_table_pct"
-                            elif "출고량" in selected_ind_metric:
-                                _ind_styled = style_with_sum(ind_pivot_disp, "{:,.1f}", "Greens", axis=None)
-                                y_suf_i, y_fmt_i = " 천", ",.1f"
-                                _ind_tbl_key = "ind_table_qty"
-                            else:
-                                _ind_styled = style_with_sum(ind_pivot_disp, "{:,.0f}", "Blues", axis=None)
-                                y_suf_i, y_fmt_i = " 만원", ",.0f"
-                                _ind_tbl_key = "ind_table_amt"
-                            _ind_fig = create_stacked_bar_chart(
-                                ind_pivot, title_text="", y_suffix=y_suf_i, y_format=y_fmt_i
-                            )
-                            _ind_metric_lbl = selected_ind_metric
-                            if "매출액" in str(selected_ind_metric):
-                                _ind_metric_lbl = f"{selected_ind_metric} · {_vat_lbl}"
-                            _dash_label_with_xlsx(
-                                f"<div style='font-size:14px;font-weight:700;color:#334155;margin:0 0 6px'>"
-                                f"{html.escape(str(selected_industry))} · {html.escape(str(_ind_metric_lbl))}</div>",
-                                key="t1_ind",
-                                styler=_ind_styled,
-                                file_name="T1_업종별상세.xlsx",
-                                sheet="업종별",
-                                fig=_ind_fig,
-                                graph_name="T1_업종별상세.png",
-                            )
-                            i_col_left2, i_col_right2 = st.columns([1, 1])
-                            with i_col_left2:
-                                st.caption("💡 표의 행(월)을 클릭하면 아래 '업종별 매출 비중' 도넛 차트의 기준 월이 변경됩니다.")
-                                def _on_ind_row_select() -> None:
-                                    ev = st.session_state.get(_ind_tbl_key)
-                                    try:
-                                        rows = list(getattr(getattr(ev, "selection", None), "rows", None) or [])
-                                    except Exception:
-                                        rows = []
-                                    if not rows:
-                                        return
-                                    try:
-                                        sel_month = ind_pivot_disp.index[rows[0]]
-                                    except Exception:
-                                        return
-                                    if sel_month in all_months:
-                                        st.session_state["top30_month"] = sel_month
-                                        try:
-                                            st.query_params["top30_month"] = sel_month
-                                        except Exception:
-                                            pass
-
-                                ind_ev = st.dataframe(
-                                    _ind_styled,
-                                    use_container_width=True,
-                                    height=460,
-                                    on_select=_on_ind_row_select,
-                                    selection_mode="single-row",
-                                    key=_ind_tbl_key,
-                                )
-                    
-                                # 행(월) 클릭 시 도넛 차트 월(top30_month) 강제 업데이트
-                                if ind_ev and ind_ev.selection.rows:
-                                    sel_idx = ind_ev.selection.rows[0]
-                                    sel_month = ind_pivot_disp.index[sel_idx]
-                    
-                                    if sel_month in all_months and st.session_state.get("top30_month") != sel_month:
-                                        st.session_state["top30_month"] = sel_month
-                                        try:
-                                            st.query_params["top30_month"] = sel_month
-                                        except Exception:
-                                            pass
-                        
-                            with i_col_right2:
-                                render_plotly_chart(
-                                    _ind_fig,
-                                    use_container_width=True, key="tab1_industry_chart"
-                                )
-                            st.markdown("<br>", unsafe_allow_html=True)
-                            with st.expander(f"📂 [{selected_industry}] 소속 거래처 상세 데이터 파보기 (클릭하여 펼치기)", expanded=False):
-                                df_ind_detail = df_base[df_base["업종"] == selected_industry]
-            
-                                if not df_ind_detail.empty:
-                                    ind_client_pivot = _scale_sales_money(
-                                    df_ind_detail.pivot_table(index="거래처", columns="연도", values="매출액", aggfunc="sum").fillna(0) / 10000
-                                )
-                
-                                    avail_years_ind = sorted([y for y in ind_client_pivot.columns if str(y).isdigit()])
-                                    ind_client_pivot = ind_client_pivot.reindex(columns=avail_years_ind, fill_value=0)
-                                    ind_client_pivot["총 누적매출"] = ind_client_pivot.sum(axis=1)
-                                    ind_client_pivot = ind_client_pivot.sort_values(by="총 누적매출", ascending=False)
-                
-                                    ind_client_pivot_disp = get_display_df_with_sum(ind_client_pivot, "합계")
-                                    st.dataframe(style_with_sum(ind_client_pivot_disp, "{:,.0f}", "Blues", axis=None), use_container_width=True, height=280)
-                
-                                    st.markdown("<hr style='margin: 15px 0px; border-top: 1px dashed #E2E8F0;'>", unsafe_allow_html=True)
-                
-                                    ind_clients = _industry_detail_client_options(
-                                        selected_industry, df_ind_detail["거래처"].unique()
-                                    )
-                                    ind_all_label = _industry_all_client_label(selected_industry)
-                
-                                    c1, c2, c3 = st.columns([1, 1, 1])
-                                    with c1:
-                                        sel_ind_client = st.selectbox(
-                                            f"🏢 [{selected_industry}] 거래처 선택",
-                                            ind_clients,
-                                            key="ind_client_sel",
-                                            help=f"맨 위 '{ind_all_label}'을 고르면 이 업종 소속 전체를 합산합니다.",
-                                        )
-                                    df_target_client = _industry_detail_target_df(
-                                        df_ind_detail, selected_industry, sel_ind_client
-                                    )
-                                    with c2:
-                                        client_items = sorted(
-                                            df_target_client["품목명"].dropna().astype(str).unique()
-                                        ) if df_target_client is not None and not df_target_client.empty else []
-                                        sel_ind_item = st.selectbox(
-                                            "📦 품목 선택",
-                                            client_items if client_items else ["없음"],
-                                            key="ind_item_sel",
-                                        )
-                                    with c3:
-                                        sel_ind_sub_metric = st.radio(
-                                            "📊 지표 선택",
-                                            ["매출액 (만원)", "출고량", "총매출 대비 비중 (%)"],
-                                            horizontal=True,
-                                            key="ind_sub_metric",
-                                        )
-
-                                    # 거래처(전체)일 때만 · 고른 품목을 쓰는 거래처로 한 번 더 좁힌다.
-                                    sel_item_user = ind_all_label
-                                    if (
-                                        sel_ind_client == ind_all_label
-                                        and client_items
-                                        and str(sel_ind_item or "") not in ("", "없음")
-                                    ):
-                                        item_users = _industry_item_user_clients(
-                                            df_target_client, sel_ind_item
-                                        )
-                                        item_user_opts = _industry_item_user_options(
-                                            selected_industry, item_users
-                                        )
-                                        _item_user_search = st.text_input(
-                                            f"🔍 [{sel_ind_item}] 사용 거래처 검색",
-                                            value="",
-                                            placeholder="예: 코오롱글로벌",
-                                            key="ind_item_user_search",
-                                            help="목록이 길 때 거래처명으로 좁힙니다.",
-                                        )
-                                        _iu_q = str(_item_user_search or "").strip()
-                                        _item_user_opts_view = item_user_opts
-                                        if _iu_q:
-                                            _item_user_opts_view = [
-                                                item_user_opts[0]
-                                            ] + [
-                                                n
-                                                for n in item_user_opts[1:]
-                                                if _iu_q.lower() in str(n).lower()
-                                            ]
-                                            st.caption(
-                                                f"검색 결과: **{max(len(_item_user_opts_view) - 1, 0)}** / "
-                                                f"전체 {max(len(item_user_opts) - 1, 0)}곳"
-                                            )
-                                            if len(_item_user_opts_view) <= 1:
-                                                # 현재 필터 목록에 없을 때 · 업종 전체(필터 전)에서 같은 품목 사용처 힌트
-                                                _hint_users = []
-                                                try:
-                                                    _hint_users = _industry_item_user_clients(
-                                                        df_ind_detail, sel_ind_item
-                                                    )
-                                                    if not _hint_users and full_df is not None and not full_df.empty:
-                                                        _full_ind = full_df[
-                                                            full_df["업종"].astype(str).str.strip()
-                                                            == str(selected_industry).strip()
-                                                        ]
-                                                        _hint_users = _industry_item_user_clients(
-                                                            _full_ind, sel_ind_item
-                                                        )
-                                                except Exception:
-                                                    _hint_users = []
-                                                _hint_hits = [
-                                                    n
-                                                    for n in _hint_users
-                                                    if _iu_q.lower() in str(n).lower()
-                                                ]
-                                                if _hint_hits:
-                                                    st.warning(
-                                                        "현재 「사용 거래처」 목록에는 없지만, "
-                                                        f"업종·품목 데이터에는 있습니다: {', '.join(_hint_hits[:8])}. "
-                                                        "상단 기간/담당자 필터를 확인하거나 "
-                                                        "『업종 미반영·누락 의심 거래처』에서 이름을 보정하세요."
-                                                    )
-                                                else:
-                                                    st.warning(
-                                                        f"'{_iu_q}' 검색 결과가 없습니다. "
-                                                        "『이미 지정된 기존 거래처』·『업종 미반영·누락 의심』에서 "
-                                                        "업종/거래처명 불일치를 확인하세요."
-                                                    )
-                                        _cur_iu = st.session_state.get("ind_item_user_sel")
-                                        if _cur_iu not in _item_user_opts_view:
-                                            st.session_state["ind_item_user_sel"] = _item_user_opts_view[0]
-                                        sel_item_user = st.selectbox(
-                                            f"🏢 [{sel_ind_item}] 사용 거래처",
-                                            _item_user_opts_view,
-                                            key="ind_item_user_sel",
-                                            help=(
-                                                f"'{ind_all_label}'일 때만 나옵니다. "
-                                                "이 품목을 쓰는 거래처만 보여 줍니다."
-                                            ),
-                                        )
-                                        if sel_item_user != ind_all_label:
-                                            df_target_client = df_target_client[
-                                                df_target_client["거래처"] == sel_item_user
-                                            ]
-
-                                    if sel_ind_client == ind_all_label:
-                                        if sel_item_user == ind_all_label:
-                                            st.caption(
-                                                f"📌 **{ind_all_label}** · 소속 거래처를 합산한 품목별 월 매출·출고량입니다."
-                                            )
-                                        else:
-                                            st.caption(
-                                                f"📌 **{ind_all_label}** → **{sel_item_user}** · "
-                                                f"품목 [{sel_ind_item}] 사용 거래처만 표시합니다."
-                                            )
-                                    if client_items:
-                                        sub_item_pivot = cached_get_item_pivot(
-                                            df_target_client,
-                                            sel_ind_item,
-                                            sel_ind_sub_metric,
-                                            all_months,
-                                            years,
-                                        )
-                                        if "매출액" in sel_ind_sub_metric:
-                                            sub_item_pivot = _scale_sales_money(sub_item_pivot)
-
-                                        sc1, sc2 = st.columns([1, 1])
-                                        with sc1:
-                                            sub_item_pivot_disp = get_display_df_with_sum(sub_item_pivot, "연간 합계")
-                                            if "비중" in sel_ind_sub_metric:
-                                                st.dataframe(style_with_sum(sub_item_pivot_disp, "{:,.1f}%", "Purples", axis=None), use_container_width=True, height=410)
-                                                y_suf_sub, y_fmt_sub = "%", ",.1f"
-                                            elif "출고량" in sel_ind_sub_metric:
-                                                if sel_ind_item in target_items:
-                                                    y_suf_sub, y_fmt_sub = " 천kg", ",.1f"
-                                                elif "LPG" in str(sel_ind_item).upper():
-                                                    y_suf_sub, y_fmt_sub = " kg", ",.0f"
-                                                else:
-                                                    y_suf_sub, y_fmt_sub = " 개(병)", ",.0f"
-                                                st.dataframe(style_with_sum(sub_item_pivot_disp, f"{{:{y_fmt_sub}}}", "Greens", axis=None), use_container_width=True, height=410)
-                                            else:
-                                                st.dataframe(style_with_sum(sub_item_pivot_disp, "{:,.0f}", "Blues", axis=None), use_container_width=True, height=410)
-                                                y_suf_sub, y_fmt_sub = " 만원", ",.0f"
-                            
-                                        with sc2:
-                                            render_plotly_chart(
-                                                create_stacked_bar_chart(sub_item_pivot, title_text="", y_suffix=y_suf_sub, y_format=y_fmt_sub),
-                                                use_container_width=True, key="ind_client_sub_chart"
-                                            )
-                    st.markdown("---")
-                    st.markdown(
                         "<div class='sub-header dashboard-tab-panel-head'>🍩 당해년도 매출 비중 도넛 · 거래처 순위 (월 선택)</div>",
                         unsafe_allow_html=True,
                     )
@@ -19240,6 +18933,313 @@ def _dash_filter_and_tabs_fragment() -> None:
                                     )
                         else:
                             st.info("당해년도 매출 데이터가 없습니다.")
+                    st.markdown("---")
+                    st.markdown(
+                        f"<div class='sub-header dashboard-tab-panel-head'>🏭 업종별(분류별) 상세 분석 ({_vat_lbl})</div>",
+                        unsafe_allow_html=True,
+                    )
+
+                    if "업종" in df_base.columns:
+                        # 담당자 지정 UI와 동일 패턴 — 미분류 거래처를 표에서 골라 업종 지정
+                        _ind_editor_src = full_df if (full_df is not None and not full_df.empty) else df_base
+                        _render_industry_classification_editors(
+                            _ind_editor_src, ind_dict=industry_dict
+                        )
+
+                        available_industries = sorted(list(df_base["업종"].unique()))
+    
+                        if len(available_industries) == 1 and available_industries[0] == "미분류":
+                            st.info("💡 현재 모든 거래처가 '미분류' 상태입니다. 왼쪽 사이드바에서 '🏢 거래처 업종 분류 (CSV)' 파일을 업로드하시면 정확한 업종별 상세 분석이 가능합니다.")
+        
+                        if available_industries:
+                            ind_col1, ind_col2 = st.columns([1, 1])
+                            with ind_col1:
+                                selected_industry = st.selectbox("🔍 분석할 업종(분류) 선택", available_industries, key="industry_selectbox")
+                            with ind_col2:
+                                selected_ind_metric = st.radio("📊 분석 지표 선택", ["매출액 (만원)", "출고량", "총매출 대비 비중 (%)"], horizontal=True, key="industry_metric_radio")
+        
+                            ind_pivot = _dash_memo(
+                                "_dash_ind_pivot",
+                                (
+                                    selected_industry,
+                                    selected_ind_metric,
+                                    tuple(all_months),
+                                    tuple(str(y) for y in years),
+                                    str(start_date),
+                                    str(end_date),
+                                    sales_file_meta,
+                                    int(len(df_base)),
+                                ),
+                                lambda: _industry_pivot_compute(
+                                    df_base,
+                                    selected_industry,
+                                    selected_ind_metric,
+                                    all_months,
+                                    years,
+                                ),
+                            )
+            
+                            if "매출액" in selected_ind_metric:
+                                ind_pivot = _scale_sales_money(ind_pivot)
+                            ind_pivot_disp = get_display_df_with_sum(ind_pivot, "연간 합계")
+                            if "비중" in selected_ind_metric:
+                                _ind_styled = style_with_sum(ind_pivot_disp, "{:,.1f}%", "Purples", axis=None)
+                                y_suf_i, y_fmt_i = "%", ",.1f"
+                                _ind_tbl_key = "ind_table_pct"
+                            elif "출고량" in selected_ind_metric:
+                                _ind_styled = style_with_sum(ind_pivot_disp, "{:,.1f}", "Greens", axis=None)
+                                y_suf_i, y_fmt_i = " 천", ",.1f"
+                                _ind_tbl_key = "ind_table_qty"
+                            else:
+                                _ind_styled = style_with_sum(ind_pivot_disp, "{:,.0f}", "Blues", axis=None)
+                                y_suf_i, y_fmt_i = " 만원", ",.0f"
+                                _ind_tbl_key = "ind_table_amt"
+                            _ind_fig = create_stacked_bar_chart(
+                                ind_pivot, title_text="", y_suffix=y_suf_i, y_format=y_fmt_i
+                            )
+                            _ind_metric_lbl = selected_ind_metric
+                            if "매출액" in str(selected_ind_metric):
+                                _ind_metric_lbl = f"{selected_ind_metric} · {_vat_lbl}"
+                            _dash_label_with_xlsx(
+                                f"<div style='font-size:14px;font-weight:700;color:#334155;margin:0 0 6px'>"
+                                f"{html.escape(str(selected_industry))} · {html.escape(str(_ind_metric_lbl))}</div>",
+                                key="t1_ind",
+                                styler=_ind_styled,
+                                file_name="T1_업종별상세.xlsx",
+                                sheet="업종별",
+                                fig=_ind_fig,
+                                graph_name="T1_업종별상세.png",
+                            )
+                            i_col_left2, i_col_right2 = st.columns([1, 1])
+                            with i_col_left2:
+                                st.caption("💡 표의 행(월)을 클릭하면 아래 '업종별 매출 비중' 도넛 차트의 기준 월이 변경됩니다.")
+                                def _on_ind_row_select() -> None:
+                                    ev = st.session_state.get(_ind_tbl_key)
+                                    try:
+                                        rows = list(getattr(getattr(ev, "selection", None), "rows", None) or [])
+                                    except Exception:
+                                        rows = []
+                                    if not rows:
+                                        return
+                                    try:
+                                        sel_month = ind_pivot_disp.index[rows[0]]
+                                    except Exception:
+                                        return
+                                    if sel_month in all_months:
+                                        st.session_state["top30_month"] = sel_month
+                                        try:
+                                            st.query_params["top30_month"] = sel_month
+                                        except Exception:
+                                            pass
+
+                                ind_ev = st.dataframe(
+                                    _ind_styled,
+                                    use_container_width=True,
+                                    height=460,
+                                    on_select=_on_ind_row_select,
+                                    selection_mode="single-row",
+                                    key=_ind_tbl_key,
+                                )
+                    
+                                # 행(월) 클릭 시 도넛 차트 월(top30_month) 강제 업데이트
+                                if ind_ev and ind_ev.selection.rows:
+                                    sel_idx = ind_ev.selection.rows[0]
+                                    sel_month = ind_pivot_disp.index[sel_idx]
+                    
+                                    if sel_month in all_months and st.session_state.get("top30_month") != sel_month:
+                                        st.session_state["top30_month"] = sel_month
+                                        try:
+                                            st.query_params["top30_month"] = sel_month
+                                        except Exception:
+                                            pass
+                        
+                            with i_col_right2:
+                                render_plotly_chart(
+                                    _ind_fig,
+                                    use_container_width=True, key="tab1_industry_chart"
+                                )
+                            st.markdown("<br>", unsafe_allow_html=True)
+                            with st.expander(f"📂 [{selected_industry}] 소속 거래처 상세 데이터 파보기 (클릭하여 펼치기)", expanded=False):
+                                df_ind_detail = df_base[df_base["업종"] == selected_industry]
+            
+                                if not df_ind_detail.empty:
+                                    ind_client_pivot = _scale_sales_money(
+                                    df_ind_detail.pivot_table(index="거래처", columns="연도", values="매출액", aggfunc="sum").fillna(0) / 10000
+                                )
+                
+                                    avail_years_ind = sorted([y for y in ind_client_pivot.columns if str(y).isdigit()])
+                                    ind_client_pivot = ind_client_pivot.reindex(columns=avail_years_ind, fill_value=0)
+                                    ind_client_pivot["총 누적매출"] = ind_client_pivot.sum(axis=1)
+                                    ind_client_pivot = ind_client_pivot.sort_values(by="총 누적매출", ascending=False)
+                
+                                    ind_client_pivot_disp = get_display_df_with_sum(ind_client_pivot, "합계")
+                                    st.dataframe(style_with_sum(ind_client_pivot_disp, "{:,.0f}", "Blues", axis=None), use_container_width=True, height=280)
+                
+                                    st.markdown("<hr style='margin: 15px 0px; border-top: 1px dashed #E2E8F0;'>", unsafe_allow_html=True)
+                
+                                    ind_clients = _industry_detail_client_options(
+                                        selected_industry, df_ind_detail["거래처"].unique()
+                                    )
+                                    ind_all_label = _industry_all_client_label(selected_industry)
+                
+                                    c1, c2, c3 = st.columns([1, 1, 1])
+                                    with c1:
+                                        sel_ind_client = st.selectbox(
+                                            f"🏢 [{selected_industry}] 거래처 선택",
+                                            ind_clients,
+                                            key="ind_client_sel",
+                                            help=f"맨 위 '{ind_all_label}'을 고르면 이 업종 소속 전체를 합산합니다.",
+                                        )
+                                    df_target_client = _industry_detail_target_df(
+                                        df_ind_detail, selected_industry, sel_ind_client
+                                    )
+                                    with c2:
+                                        client_items = sorted(
+                                            df_target_client["품목명"].dropna().astype(str).unique()
+                                        ) if df_target_client is not None and not df_target_client.empty else []
+                                        sel_ind_item = st.selectbox(
+                                            "📦 품목 선택",
+                                            client_items if client_items else ["없음"],
+                                            key="ind_item_sel",
+                                        )
+                                    with c3:
+                                        sel_ind_sub_metric = st.radio(
+                                            "📊 지표 선택",
+                                            ["매출액 (만원)", "출고량", "총매출 대비 비중 (%)"],
+                                            horizontal=True,
+                                            key="ind_sub_metric",
+                                        )
+
+                                    # 거래처(전체)일 때만 · 고른 품목을 쓰는 거래처로 한 번 더 좁힌다.
+                                    sel_item_user = ind_all_label
+                                    if (
+                                        sel_ind_client == ind_all_label
+                                        and client_items
+                                        and str(sel_ind_item or "") not in ("", "없음")
+                                    ):
+                                        item_users = _industry_item_user_clients(
+                                            df_target_client, sel_ind_item
+                                        )
+                                        item_user_opts = _industry_item_user_options(
+                                            selected_industry, item_users
+                                        )
+                                        _item_user_search = st.text_input(
+                                            f"🔍 [{sel_ind_item}] 사용 거래처 검색",
+                                            value="",
+                                            placeholder="예: 코오롱글로벌",
+                                            key="ind_item_user_search",
+                                            help="목록이 길 때 거래처명으로 좁힙니다.",
+                                        )
+                                        _iu_q = str(_item_user_search or "").strip()
+                                        _item_user_opts_view = item_user_opts
+                                        if _iu_q:
+                                            _item_user_opts_view = [
+                                                item_user_opts[0]
+                                            ] + [
+                                                n
+                                                for n in item_user_opts[1:]
+                                                if _iu_q.lower() in str(n).lower()
+                                            ]
+                                            st.caption(
+                                                f"검색 결과: **{max(len(_item_user_opts_view) - 1, 0)}** / "
+                                                f"전체 {max(len(item_user_opts) - 1, 0)}곳"
+                                            )
+                                            if len(_item_user_opts_view) <= 1:
+                                                # 현재 필터 목록에 없을 때 · 업종 전체(필터 전)에서 같은 품목 사용처 힌트
+                                                _hint_users = []
+                                                try:
+                                                    _hint_users = _industry_item_user_clients(
+                                                        df_ind_detail, sel_ind_item
+                                                    )
+                                                    if not _hint_users and full_df is not None and not full_df.empty:
+                                                        _full_ind = full_df[
+                                                            full_df["업종"].astype(str).str.strip()
+                                                            == str(selected_industry).strip()
+                                                        ]
+                                                        _hint_users = _industry_item_user_clients(
+                                                            _full_ind, sel_ind_item
+                                                        )
+                                                except Exception:
+                                                    _hint_users = []
+                                                _hint_hits = [
+                                                    n
+                                                    for n in _hint_users
+                                                    if _iu_q.lower() in str(n).lower()
+                                                ]
+                                                if _hint_hits:
+                                                    st.warning(
+                                                        "현재 「사용 거래처」 목록에는 없지만, "
+                                                        f"업종·품목 데이터에는 있습니다: {', '.join(_hint_hits[:8])}. "
+                                                        "상단 기간/담당자 필터를 확인하거나 "
+                                                        "『업종 미반영·누락 의심 거래처』에서 이름을 보정하세요."
+                                                    )
+                                                else:
+                                                    st.warning(
+                                                        f"'{_iu_q}' 검색 결과가 없습니다. "
+                                                        "『이미 지정된 기존 거래처』·『업종 미반영·누락 의심』에서 "
+                                                        "업종/거래처명 불일치를 확인하세요."
+                                                    )
+                                        _cur_iu = st.session_state.get("ind_item_user_sel")
+                                        if _cur_iu not in _item_user_opts_view:
+                                            st.session_state["ind_item_user_sel"] = _item_user_opts_view[0]
+                                        sel_item_user = st.selectbox(
+                                            f"🏢 [{sel_ind_item}] 사용 거래처",
+                                            _item_user_opts_view,
+                                            key="ind_item_user_sel",
+                                            help=(
+                                                f"'{ind_all_label}'일 때만 나옵니다. "
+                                                "이 품목을 쓰는 거래처만 보여 줍니다."
+                                            ),
+                                        )
+                                        if sel_item_user != ind_all_label:
+                                            df_target_client = df_target_client[
+                                                df_target_client["거래처"] == sel_item_user
+                                            ]
+
+                                    if sel_ind_client == ind_all_label:
+                                        if sel_item_user == ind_all_label:
+                                            st.caption(
+                                                f"📌 **{ind_all_label}** · 소속 거래처를 합산한 품목별 월 매출·출고량입니다."
+                                            )
+                                        else:
+                                            st.caption(
+                                                f"📌 **{ind_all_label}** → **{sel_item_user}** · "
+                                                f"품목 [{sel_ind_item}] 사용 거래처만 표시합니다."
+                                            )
+                                    if client_items:
+                                        sub_item_pivot = cached_get_item_pivot(
+                                            df_target_client,
+                                            sel_ind_item,
+                                            sel_ind_sub_metric,
+                                            all_months,
+                                            years,
+                                        )
+                                        if "매출액" in sel_ind_sub_metric:
+                                            sub_item_pivot = _scale_sales_money(sub_item_pivot)
+
+                                        sc1, sc2 = st.columns([1, 1])
+                                        with sc1:
+                                            sub_item_pivot_disp = get_display_df_with_sum(sub_item_pivot, "연간 합계")
+                                            if "비중" in sel_ind_sub_metric:
+                                                st.dataframe(style_with_sum(sub_item_pivot_disp, "{:,.1f}%", "Purples", axis=None), use_container_width=True, height=410)
+                                                y_suf_sub, y_fmt_sub = "%", ",.1f"
+                                            elif "출고량" in sel_ind_sub_metric:
+                                                if sel_ind_item in target_items:
+                                                    y_suf_sub, y_fmt_sub = " 천kg", ",.1f"
+                                                elif "LPG" in str(sel_ind_item).upper():
+                                                    y_suf_sub, y_fmt_sub = " kg", ",.0f"
+                                                else:
+                                                    y_suf_sub, y_fmt_sub = " 개(병)", ",.0f"
+                                                st.dataframe(style_with_sum(sub_item_pivot_disp, f"{{:{y_fmt_sub}}}", "Greens", axis=None), use_container_width=True, height=410)
+                                            else:
+                                                st.dataframe(style_with_sum(sub_item_pivot_disp, "{:,.0f}", "Blues", axis=None), use_container_width=True, height=410)
+                                                y_suf_sub, y_fmt_sub = " 만원", ",.0f"
+                            
+                                        with sc2:
+                                            render_plotly_chart(
+                                                create_stacked_bar_chart(sub_item_pivot, title_text="", y_suffix=y_suf_sub, y_format=y_fmt_sub),
+                                                use_container_width=True, key="ind_client_sub_chart"
+                                            )
                     st.markdown("---")
                     if not df_base.empty and '매출일_dt' in df_base.columns:
                         latest_period = df_base["매출일_dt"].dt.to_period("M").max()
