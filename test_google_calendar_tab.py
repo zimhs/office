@@ -891,6 +891,9 @@ class GoogleCalendarGmailSyncTest(unittest.TestCase):
         self.assertEqual([row["id"] for row in rows], ["g1"])
 
     def test_mac_note_save_skips_calendar_when_date_same(self):
+        gc._MAC_LIVE.clear()
+        gc._MAC_GEN.clear()
+        gc._MAC_FUTS.clear()
         state = {
             "_gc_mac_lid": "macrem:list",
             "_gc_mac_pending_note": {
@@ -929,6 +932,40 @@ class GoogleCalendarGmailSyncTest(unittest.TestCase):
         ), patch.object(gc, "_gc_mac_patch"):
             gc._gc_take_mac_actions()
         self.assertTrue(state.get("_gc_cal_refresh"))
+
+    def test_mac_add_shows_immediately_and_writes_in_background(self):
+        gc._MAC_LIVE.clear()
+        gc._MAC_GEN.clear()
+        gc._MAC_FUTS.clear()
+        state = {
+            "_gc_mac_lid": "macrem:list",
+            "_gc_mac_pending_new": {
+                "title": "견적 방문",
+                "notes": "질소니크",
+                "due": "2026-12-08",
+            },
+            "_gc_api": {"tk:macrem:list": []},
+        }
+        with patch.object(gc.st, "session_state", state), patch.object(
+            gc._MAC_BG, "submit"
+        ) as submit, patch.object(
+            gc, "add_mac_reminder"
+        ) as add_rem, patch.object(
+            gc, "_gc_mac_disk_store_items"
+        ), patch.object(gc, "_mac_list_token", return_value="list"):
+            gc._gc_take_mac_actions()
+        add_rem.assert_not_called()
+        submit.assert_called_once()
+        self.assertEqual(submit.call_args.args[0], gc._gc_mac_write_add)
+        rows = state["_gc_api"]["tk:macrem:list"]
+        self.assertEqual(len(rows), 1)
+        self.assertTrue(str(rows[0]["id"]).startswith("pending-"))
+        self.assertEqual(rows[0]["title"], "견적 방문")
+        self.assertTrue(state.get("_gc_cal_refresh"))
+        self.assertEqual(state.get("gc_mr_new"), "")
+        gc._MAC_LIVE.clear()
+        gc._MAC_GEN.clear()
+        gc._MAC_FUTS.clear()
 
     def test_empty_reminder_lists_stay_on_screen_without_osascript(self):
         state = {
