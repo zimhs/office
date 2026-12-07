@@ -7921,19 +7921,20 @@ def _render_pi_right_letter_form() -> None:
             st.session_state.get("pi_hold_editing_id")
         )
         if by_label and not freeform_title:
-            cur_src = st.session_state.get("pi_letter_src")
-            if cur_src not in (None, "") and cur_src not in by_label:
-                st.session_state["pi_letter_src"] = None
             picked = st.selectbox(
                 "제목",
                 list(by_label),
                 key="pi_letter_src",
                 index=None,
-                placeholder="공문 제목을 검색하거나 선택하세요",
+                placeholder="공문 제목을 검색·선택하거나 직접 입력하세요",
+                accept_new_options=True,
             )
             chosen = by_label.get(str(picked or ""))
             if chosen:
                 _pi_apply_open_letter_file(body_key, letters, _pi_letter_book_token())
+            elif str(picked or "").strip():
+                # 목록에 없는 값은 직접 기입한 제목으로 쓴다.
+                _pi_set_single_title(str(picked).strip())
         else:
             # 양식 선택은 제목 위젯보다 먼저 반영(위젯 생성 후 pi_single_title 수정 금지)
             if by_label:
