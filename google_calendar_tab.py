@@ -2746,6 +2746,61 @@ def _gc_mac_write_edit(reminder_id: str, title: str, notes: str, due: str) -> No
         _MAC_WRITE_ERR = _gc_mac_err_text(exc)
 
 
+def _gc_mac_live_rows(list_id: str) -> list[dict]:
+    live = _MAC_LIVE.get(list_id) or {}
+    rows = live.get("rows")
+    if isinstance(rows, list):
+        return [dict(item) for item in rows if isinstance(item, dict)]
+    return []
+
+
+def _gc_mac_commit_rows(list_id: str, rows: list[dict]) -> None:
+    gen = int(_MAC_GEN.get(list_id) or 0) + 1
+    _MAC_GEN[list_id] = gen
+    _gc_mac_publish(list_id, gen, rows, "all")
+    _gc_mac_disk_store_items(list_id, rows)
+
+
+def _gc_mac_drop_temp(list_id: str, temp_id: str) -> None:
+    rows = [
+        item
+        for item in _gc_mac_live_rows(list_id)
+        if str(item.get("id") or "") != str(temp_id)
+    ]
+    _gc_mac_commit_rows(list_id, rows)
+
+
+def _gc_mac_swap_id(list_id: str, temp_id: str, real_id: str) -> None:
+    rows = []
+    for item in _gc_mac_live_rows(list_id):
+        task = dict(item)
+        if str(task.get("id") or "") == str(temp_id):
+            task["id"] = real_id
+            task["local_only"] = False
+        rows.append(task)
+    _gc_mac_commit_rows(list_id, rows)
+
+
+def _gc_mac_write_add(
+    list_id: str,
+    temp_id: str,
+    list_token: str,
+    title: str,
+    notes: str,
+    due: str,
+) -> None:
+    """화면은 먼저 붙이고, Reminders 쓰기는 뒤에서 끝낸다."""
+    global _MAC_WRITE_ERR
+    try:
+        rid = add_mac_reminder(list_token, title, notes, due)
+    except Exception as exc:
+        _MAC_WRITE_ERR = _gc_mac_err_text(exc)
+        _gc_mac_drop_temp(list_id, temp_id)
+        return
+    rid = str(rid or "").strip() or temp_id
+    _gc_mac_swap_id(list_id, temp_id, rid)
+
+
 def _gc_mac_take_write_err() -> None:
     global _MAC_WRITE_ERR
     err = _MAC_WRITE_ERR
@@ -4941,6 +4996,8 @@ def _gc_mac_patch(list_id: str, task_id: str, **fields: Any) -> None:
 def _gc_take_mac_actions() -> None:
     _gc_mac_take_write_err()
     lid = str(st.session_state.get("_gc_mac_lid") or "")
+    if lid:
+        _gc_mac_apply(lid)
     pending_new = st.session_state.pop("_gc_mac_pending_new", None)
     if pending_new:
         st.session_state["gc_mr_new"] = ""
@@ -4950,25 +5007,31 @@ def _gc_take_mac_actions() -> None:
         title = str(pending_new.get("title") or "")
         notes = str(pending_new.get("notes") or "")
         due = str(pending_new.get("due") or "")[:10]
-        try:
-            rid = add_mac_reminder(_mac_list_token(lid), title, notes, due)
-            rows = [dict(item) for item in (_gc_api_box().get(f"tk:{lid}") or [])]
-            rows.append(
-                {
-                    "id": rid,
-                    "title": title or "(제목 없음)",
-                    "notes": notes,
-                    "status": "needsAction",
-                    "due": due,
-                    "position": "",
-                    "local_only": False,
-                }
-            )
-            _gc_mac_remember(lid, rows)
-            if due:
-                st.session_state["_gc_cal_refresh"] = True
-        except Exception as exc:
-            st.session_state["_gc_mac_warn"] = _gc_mac_err_text(exc)
+        temp_id = "pending-" + secrets.token_hex(8)
+        rows = [dict(item) for item in (_gc_api_box().get(f"tk:{lid}") or [])]
+        rows.append(
+            {
+                "id": temp_id,
+                "title": title or "(제목 없음)",
+                "notes": notes,
+                "status": "needsAction",
+                "due": due,
+                "position": "",
+                "local_only": True,
+            }
+        )
+        _gc_mac_remember(lid, rows)
+        if due:
+            st.session_state["_gc_cal_refresh"] = True
+        _MAC_BG.submit(
+            _gc_mac_write_add,
+            lid,
+            temp_id,
+            _mac_list_token(lid),
+            title,
+            notes,
+            due,
+        )
     pending_note = st.session_state.pop("_gc_mac_pending_note", None)
     if isinstance(pending_note, dict) and lid and pending_note.get("id"):
         tid = str(pending_note.get("id") or "")
