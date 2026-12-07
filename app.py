@@ -9116,12 +9116,12 @@ def _dash_install_tab_opener() -> None:
         <script>
         (function () {
           var doc = window.parent.document;
-          if (doc.__dashReloadGuardVer === 29) return;
+          if (doc.__dashReloadGuardVer === 30) return;
           var s = doc.createElement("script");
           s.textContent = [
             "(function(){",
-            "if (document.__dashReloadGuardVer === 29) return;",
-            "document.__dashReloadGuardVer = 29;",
+            "if (document.__dashReloadGuardVer === 30) return;",
+            "document.__dashReloadGuardVer = 30;",
             "window.__dashHeavyTabs=window.__dashHeavyTabs||{9:1,10:1,11:1};",
             "window.__dashStaleTabs=window.__dashStaleTabs||{};",
             "var origClick=HTMLElement.prototype.click;",
@@ -9132,8 +9132,8 @@ def _dash_install_tab_opener() -> None:
             "}catch(eG){}",
             "return origClick.apply(this, arguments);",
             "};",
-            "if (document.__dashActiveTabCookieVer >= 27) return;",
-            "document.__dashActiveTabCookieVer = 27;",
+            "if (document.__dashActiveTabCookieVer >= 28) return;",
+            "document.__dashActiveTabCookieVer = 28;",
             "function clickRemount(idx){",
             "var btn=document.querySelector('[class*=\\"st-key-_dash_reload_tab_'+idx+'\\"] button');",
             "if(!btn) return false;",
@@ -9146,11 +9146,27 @@ def _dash_install_tab_opener() -> None:
             "var btn=document.querySelector('[class*=\\"st-key-_dash_remember_tab_'+idx+'\\"] button');",
             "if(!btn) return false; try{btn.click();}catch(e){} return true;",
             "}",
+            "function mainDashTabList(){",
+            "var lists=document.querySelectorAll('[role=\\"tablist\\"]');",
+            "var best=null,bestN=0,i,n,el;",
+            "for(i=0;i<lists.length;i++){",
+            "el=lists[i]; n=el.querySelectorAll('[role=\\"tab\\"]').length;",
+            "if(n<4) continue;",
+            "if(el.classList&&el.classList.contains('dashboard-tabs-in-filter')){",
+            "if(n>bestN){bestN=n; best=el;} continue;",
+            "}",
+            "if(n>bestN){bestN=n; best=el;}",
+            "}",
+            "return best;",
+            "}",
             "function panelLooksEmpty(idx){",
             "try{",
-            "var panels=document.querySelectorAll('[role=\\"tabpanel\\"]');",
-            "var panel=panels[idx];",
-            "if(!panel) return true;",
+            "var list=mainDashTabList(); if(!list) return false;",
+            "var tabs=list.querySelectorAll('[role=\\"tab\\"]');",
+            "var tab=tabs[idx]; if(!tab) return true;",
+            "var id=tab.getAttribute('aria-controls');",
+            "var panel=id?document.getElementById(id):null;",
+            "if(!panel) return false;",
             "var t=(panel.innerText||'').trim();",
             "return t.length<40;",
             "}catch(eP){return false;}",
@@ -9206,7 +9222,10 @@ def _dash_install_tab_opener() -> None:
             "for(i=0;i<tabs.length;i++) if(tabs[i].getAttribute('aria-selected')==='true'){selected=i; break;}",
             "if(selected<0) return;",
             "clickRemember(selected);",
-            "var panel=document.querySelector('[role=\\"tabpanel\\"]:not([hidden])');",
+            "var selTab=tabs[selected];",
+            "var selId=selTab&&selTab.getAttribute('aria-controls');",
+            "var panel=selId?document.getElementById(selId):null;",
+            "if(!panel) panel=document.querySelector('[role=\\"tabpanel\\"]:not([hidden])');",
             "if(panel && (panel.innerText||'').trim().length>40) return;",
             "openTab(selected);",
             "},120);",
@@ -9303,10 +9322,13 @@ def inject_dash_active_tab_cookie_script(*, min_tabs: int = 10, heavy_indices: t
               }}
               /* 이미 본문이 그려진 활성 탭은 부트 remount 생략(메일 이중 로딩 방지) */
               try {{
-                var panel = doc.querySelector('[role="tabpanel"]:not([hidden])');
+                var tabEl = tabs[idx];
+                var pid = tabEl && tabEl.getAttribute('aria-controls');
+                var panel = pid ? doc.getElementById(pid) : null;
+                if (!panel) panel = doc.querySelector('[role="tabpanel"]:not([hidden])');
                 if (panel && (panel.innerText || '').trim().length > 40) return;
               }} catch (ePanel) {{}}
-              var bootKey = 'dash_tab_boot_v20_' + idx;
+              var bootKey = 'dash_tab_boot_v21_' + idx;
               try {{
                 if (!sessionStorage.getItem(bootKey)) {{
                   sessionStorage.setItem(bootKey, '1');
@@ -18487,7 +18509,7 @@ def _dash_filter_and_tabs_fragment() -> None:
     # sticky/plotly 스크립트: 필터 rerun마다 재주입하면 로딩감 증가 → 버전 1회만 (맥·iPad 동일, UI 무손실)
     # 활성 탭 cookie 스크립트도 1회만 (리스너는 parent document에 유지)
     _STICKY_INJECT_VER = 101
-    _ACTIVE_TAB_INJECT_VER = 24
+    _ACTIVE_TAB_INJECT_VER = 25
     if st.session_state.pop("_dash_after_drive_boot", False):
         st.session_state["_dash_sticky_inject_ver"] = None
     if st.session_state.get("_dash_sticky_inject_ver") != _STICKY_INJECT_VER:

@@ -16,16 +16,19 @@ class DashTabExpandTest(unittest.TestCase):
         self.assertIn("_dash_filter_changed_flag", skip)
         light = src.split("def _dash_should_defer_light_tab", 1)[1].split("def ", 1)[0]
         heavy = src.split("def _dash_should_defer_heavy_tab", 1)[1].split("def ", 1)[0]
-        self.assertIn("return False", light)
-        self.assertIn("return True", light)
-        self.assertIn("_dash_tab_is_open", light)
-        self.assertIn("_dash_filter_changed_flag", light)
+        self.assertIn("_dash_skip_inactive_on_filter", light)
         self.assertIn("return False", heavy)
         self.assertIn("return True", heavy)
-        self.assertIn("_dash_tab_is_open", heavy)
-        self.assertIn("_dash_filter_changed_flag", heavy)
+        self.assertIn("_dash_tabs_warmed", heavy)
         self.assertIn("__dashTabsSkipped", src)
         self.assertIn("__dashReloadGuardVer", src)
+        self.assertIn("document.__dashReloadGuardVer = 30;", src)
+        self.assertIn("function mainDashTabList()", src)
+        self.assertIn("tab.getAttribute('aria-controls')", src)
+        self.assertNotIn(
+            "var panels=document.querySelectorAll('[role=\\\"tabpanel\\\"]');",
+            src.split("function panelLooksEmpty", 1)[1].split("function openTab", 1)[0],
+        )
         self.assertIn("def _dash_mark_tabs_skipped", src)
         self.assertIn("def _dash_remember_tab", src)
         self.assertIn('key=f"_dash_remember_tab_{_i}"', src)

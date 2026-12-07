@@ -7905,7 +7905,9 @@ def _render_pi_right_letter_form() -> None:
         price_df = pd.DataFrame()
 
     st.markdown("##### 공문 입력")
-    _pi_watch_letter_book(body_key)
+    # 양식을 연 뒤에만 파일 감시. 상시 run_every는 상단 달리기 아이콘을 반복한다.
+    if st.session_state.get("pi_letter_src") or st.session_state.get("_pi_letter_src_applied"):
+        _pi_watch_letter_book(body_key)
     _render_include_letter_body_fields()
     m1, m2 = st.columns(2)
     with m1:
