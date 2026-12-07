@@ -497,6 +497,16 @@ def test_hold_letter_restore_ignores_client_alias_while_editing():
     assert "pi_hold_letter_restore" not in ss
 
 
+def test_letter_title_select_allows_typed_custom_title():
+    """공문 입력 제목은 양식 선택뿐 아니라 직접 기입도 된다."""
+    src = open("price_increase_tab.py", encoding="utf-8").read()
+    assert "accept_new_options=True" in src
+    form_fn = src[src.index("def _render_pi_right_letter_form") : src.index("def render_price_increase_tab")]
+    assert "accept_new_options=True" in form_fn
+    assert "_pi_set_single_title(str(picked).strip())" in form_fn
+    assert "직접 입력하세요" in form_fn
+
+
 def test_hold_restore_uses_mail_body_when_letter_kwargs_empty():
     """에스앤케이처럼 첨부 off로 저장된 건도 메일 본문·제목으로 공문을 복원한다."""
     from price_increase_tab import _pi_hold_letter_restore_payload
