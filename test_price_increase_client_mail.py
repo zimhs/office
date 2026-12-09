@@ -1675,3 +1675,99 @@ def test_history_print_uses_excel_page_setup():
     assert "data:image" in html
     assert "(주) 신 일 가 스" in html
     assert "대표자" in html
+
+
+def test_letter_print_keeps_even_paragraph_gaps_and_centers_table():
+    """1·2·3·4 간격은 보낸 공문과 같고, 단가표는 본문과 로고 사이 정중앙.
+
+    글자 수로 행 높이를 다시 잡거나 빈 줄을 접어 표를 위·아래에 붙이면 깨진다.
+    """
+    from datetime import date
+    from io import BytesIO
+
+    from openpyxl import load_workbook
+
+    import price_increase_tab as pit
+
+    def sheet(items):
+        preview = {
+            "client": "경민산업",
+            "title": "제품가격 조정의 건",
+            "doc_no": "신일(1)-2612-0000",
+            "send_date": date(2026, 12, 10),
+            "effective_s": "2026-12-01",
+            "letter_body": "\n\n".join(
+                pit._DEFAULT_LETTER_PARAS[c] for c in ("C16", "C18", "C19", "C21")
+            ),
+            "items": items,
+            "letter_kwargs": {},
+        }
+        fields = pit._pi_history_print_kwargs(preview, "경민산업")
+        raw = pit._build_letter_bytes(
+            client=fields["client"],
+            email=fields["email"],
+            title=fields["title"],
+            body=fields["body"],
+            effective=fields["effective"],
+            contact=fields["contact"],
+            items=list(fields["items"] or []),
+            doc_no=fields["doc_no"],
+            send_date=fields["send_date"],
+            letter_paras=fields["letter_paras"] or None,
+        )
+        wb = load_workbook(BytesIO(raw))
+        ws = wb.active
+        pit._pi_prepare_letter_print_sheet(
+            ws,
+            template_path=pit.resolve_letter_template(),
+            letter_body=fields["letter_body"],
+            doc_no=fields["doc_no"],
+        )
+        return ws
+
+    def check(ws):
+        body_last, table_first, table_last, rep_row, company_row = pit._pi_print_blocks(ws)
+        assert table_first and table_last and rep_row and company_row
+        blocks = []
+        current = []
+        for row in range(16, table_first):
+            value = ws.cell(row, 3).value
+            if isinstance(value, str) and value.strip():
+                current.append(row)
+            elif current:
+                blocks.append(current)
+                current = []
+        if current:
+            blocks.append(current)
+        assert len(blocks) == 4, blocks
+        gap_pt = pit._pi_mm_pt(pit._PI_SECTION_GAP)
+        gaps = []
+        for left, right in zip(blocks, blocks[1:]):
+            gaps.append(
+                sum(pit._pi_row_height_pt(ws, row) for row in range(left[-1] + 1, right[0]))
+            )
+        assert len(gaps) == 3
+        assert max(gaps) - min(gaps) < 0.2, gaps
+        assert abs(gaps[0] - gap_pt) < 0.2, gaps
+        above = sum(pit._pi_row_height_pt(ws, row) for row in range(body_last + 1, table_first))
+        below = sum(pit._pi_row_height_pt(ws, row) for row in range(table_last + 1, rep_row))
+        assert above > 30 and below > 30, (above, below)
+        assert abs(above - below) < 1.0, (above, below)
+        total = sum(pit._pi_row_height_pt(ws, row) for row in range(2, company_row + 1))
+        assert abs(total - pit._pi_print_content_height_pt(ws)) < 1.5, total
+
+    two = [
+        {"품목명": "N2 (liter, Bulk)", "기존단가": 225, "인상적용단가": 225, "비고": ""},
+        {"품목명": "O2 (LGC, 175L)", "기존단가": 38000, "인상적용단가": 38000, "비고": ""},
+    ]
+    nine = two + [
+        {"품목명": "CO2 (공업용, 40kg)", "기존단가": 22000, "인상적용단가": 22000, "비고": ""},
+        {"품목명": "Ar (일반)", "기존단가": 12800, "인상적용단가": 12800, "비고": ""},
+        {"품목명": "Mix (UHP, CO2 1.7% + N2)", "기존단가": 350000, "인상적용단가": 350000, "비고": ""},
+        {"품목명": "O2 (공업용, 40L)", "기존단가": 3000, "인상적용단가": 3000, "비고": ""},
+        {"품목명": "LPG (20kg)", "기존단가": 30000, "인상적용단가": 30000, "비고": ""},
+        {"품목명": "N2 (공업용, 40L)", "기존단가": 3000, "인상적용단가": 3000, "비고": ""},
+        {"품목명": "장비 판매", "기존단가": 338000, "인상적용단가": 338000, "비고": ""},
+    ]
+    check(sheet(two))
+    check(sheet(nine))
