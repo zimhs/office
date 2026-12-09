@@ -3346,40 +3346,26 @@ def _pi_restore_template_body_heights(ws, template_path: str) -> None:
         src.close()
 
 
-def _pi_wrap_print_line(text: str, width_px: float) -> list[str]:
-    """한 줄을 넘기면 다음 행으로 보낸다.
-
-    미리보기 글꼴에서 한글은 1em보다 좁다. 1em으로 끊으면 끝 두 글자만 다음 줄로 떨어진다.
-    """
-    em = 10 * 96 / 72
-    max_units = max(8.0, (float(width_px) * 0.98) / em)
-    lines: list[str] = []
-    line = ""
+def _pi_body_line_count(text: str, width_px: float, font_pt: float) -> int:
+    """칸 너비에 들어가는 줄 수. 미리 잘라 넣지 않고 높이만 잡는다."""
+    em = float(font_pt) * 96 / 72
+    per_line = max(12.0, float(width_px) / em)
     units = 0.0
     for ch in str(text or ""):
-        unit = 0.62 if ord(ch) < 128 else 0.92
-        if line and units + unit > max_units:
-            lines.append(line)
-            line = ch
-            units = unit
-        else:
-            line += ch
-            units += unit
-    if line:
-        lines.append(line)
-    return lines or [str(text or "")]
+        units += 0.55 if ord(ch) < 128 else 0.86
+    return max(1, int((units + per_line - 1) // per_line))
 
 
 def _pi_write_print_body(ws, text: str, min_c: int, max_c: int) -> None:
-    """본문 1·2·3·4 간격은 보낸 공문 PDF와 같다.
+    """본문은 단가표와 같은 글자. 칸 오른쪽 끝까지 두고, 문단 간격만 고정한다.
 
-    문단을 한 행에 넣고 글자 수로 높이를 잡으면 긴 문단 아래에만 빈칸이 생긴다.
-    줄마다 고정 높이(_PI_LINE_H), 번호 문단 사이만 고정 간격(_PI_SECTION_GAP).
+    줄을 미리 끊어 넣으면 글자가 칸보다 일찍 끝나고 오른쪽에 빈칸이 생긴다.
     """
     width_px = sum(
         _pi_excel_width_px(_pi_sheet_col_width(ws, col)) for col in range(min_c, max_c + 1)
     )
-    line_h = _pi_mm_pt(_PI_LINE_H)
+    font_pt = 10.0  # 단가표 셀과 같은 크기
+    line_h = font_pt * 1.35
     gap_h = _pi_mm_pt(_PI_SECTION_GAP)
     paras = [p.strip() for p in _pi_flow_letter_body(text).splitlines() if p.strip()]
     for row in range(16, 35):
@@ -3389,14 +3375,14 @@ def _pi_write_print_body(ws, text: str, min_c: int, max_c: int) -> None:
             pass
     row = 16
     for idx, para in enumerate(paras):
-        for line in _pi_wrap_print_line(para, width_px):
-            if row > 34:
-                return
-            cell = ws.cell(row, 3, line)
-            cell.font = Font(name="굴림체", size=10)
-            cell.alignment = Alignment(horizontal="left", vertical="center", wrap_text=False)
-            ws.row_dimensions[row].height = line_h
-            row += 1
+        if row > 34:
+            return
+        cell = ws.cell(row, 3, para)
+        cell.font = Font(name="맑은 고딕", size=font_pt)
+        cell.alignment = Alignment(horizontal="left", vertical="top", wrap_text=True)
+        lines = _pi_body_line_count(para, width_px, font_pt)
+        ws.row_dimensions[row].height = max(line_h, lines * line_h)
+        row += 1
         if idx < len(paras) - 1 and row <= 34:
             ws.row_dimensions[row].height = gap_h
             row += 1
@@ -3785,6 +3771,8 @@ def _pi_sheet_print_html(ws) -> tuple[str, int]:
                 vertical = "middle"
             wrap = bool(align.wrap_text) or "\n" in text
             white = "pre-wrap" if wrap else "nowrap"
+            # 본문 줄 높이(글자 10pt × 1.35)와 맞춘다. 단가표 칸은 한 줄이라 그대로 둔다.
+            line_css = "1.35" if wrap and not (align.horizontal == "center" and align.vertical in ("center", "middle")) else "1.15"
             c0 = col - min_c
             span_w = sum(col_px[c0 : c0 + span_c])
             span_attr = ""
@@ -3798,7 +3786,7 @@ def _pi_sheet_print_html(ws) -> tuple[str, int]:
                 f"{_pi_cell_font_css(cell, scale)}"
                 f"text-align:{horizontal};vertical-align:{vertical};"
                 f"{_pi_cell_fill_css(cell)}{_pi_cell_border_css(cell)}"
-                f"white-space:{white};overflow:hidden;padding:0 1px;line-height:1.15;"
+                f"white-space:{white};overflow:hidden;padding:0 2px 0 0;line-height:{line_css};"
             )
             cells.append(f"<td{span_attr} style=\"{style}\">{shown}</td>")
         rows_html.append(
