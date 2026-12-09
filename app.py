@@ -8826,71 +8826,8 @@ def _dash_repaint_advance(idx: int) -> None:
     st.session_state["_dash_repaint_emit"] = int(queue[0]) if queue else 0
 
 
-def _dash_is_fragment_rerun() -> bool:
-    """이 실행이 조각 버튼으로 다시 열린 것인지. 새로고침·재시작은 아니다."""
-    try:
-        from streamlit.runtime.scriptrunner_utils.script_run_context import (
-            ThreadState,
-            get_script_run_ctx,
-        )
-
-        ctx = get_script_run_ctx()
-        queue = list(getattr(ctx, "fragment_ids_this_run", None) or [])
-        fid = ThreadState.get().fragment_id
-    except Exception:
-        return False
-    return bool(fid and fid in queue)
-
-
-def _dash_visible_tab_idx() -> int:
-    """지금 화면에 열려 있는 탭. 새로고침 정렬은 필터 조각 시작에서 한다."""
-    seen = _dash_parse_tab_idx(st.session_state.get("_dash_seen_tab"))
-    if seen is None:
-        return 0
-    return int(seen)
-
-
-def _dash_autoload_tab(idx: int) -> None:
-    st.session_state[f"_dash_autoload_now_{int(idx)}"] = True
-
-
-def _dash_tab_wants_body(idx: int) -> bool:
-    """이 조각에서 본문을 그릴지.
-
-    새로고침 첫 실행은 보이는 탭만 그린다. 나머지 탭은 숨은 버튼이
-    같은 조각만 다시 열어 채운다. 필터로 stale이 된 탭은 비운다.
-    """
-    idx = int(idx)
-    if st.session_state.pop(f"_dash_autoload_now_{idx}", None):
-        st.session_state[f"_dash_tab_painted_{idx}"] = True
-        _dash_clear_tab_stale(idx)
-        return True
-    if st.session_state.pop(f"_dash_force_tab_{idx}", None):
-        st.session_state["_dash_seen_tab"] = idx
-        st.session_state[f"_dash_tab_painted_{idx}"] = True
-        _dash_clear_tab_stale(idx)
-        return True
-    if idx == _dash_visible_tab_idx():
-        st.session_state[f"_dash_tab_painted_{idx}"] = True
-        _dash_clear_tab_stale(idx)
-        return True
-    if st.session_state.get("_dash_tabs_warmed") and _dash_skip_inactive_on_filter(idx):
-        return False
-    if st.session_state.get(f"_dash_tab_painted_{idx}"):
-        return True
-    return False
-
-
-def _dash_mount_tab_paint(
-    idx: int,
-    render,
-    backup_key: str | None = None,
-    prefixes: tuple[str, ...] = (),
-) -> None:
-    """탭 본문을 조각으로 그린다. 이름 필터는 이 조각만 다시 연다.
-
-    안 그리는 탭도 조각을 남겨 두어, 새로고침 뒤에 자동으로 채운다.
-    """
+def _dash_mount_tab_paint(idx: int, render) -> None:
+    """탭 본문을 조각으로 그린다. 이름 필터는 이 조각만 다시 연다."""
 
     @st.fragment
     def _dash_tab_paint() -> None:
@@ -8900,16 +8837,6 @@ def _dash_mount_tab_paint(
             on_click=_dash_repaint_advance,
             args=(int(idx),),
         )
-        st.button(
-            "탭자동",
-            key=f"_dash_autoload_tab_{int(idx)}",
-            on_click=_dash_autoload_tab,
-            args=(int(idx),),
-        )
-        if not _dash_tab_wants_body(idx):
-            if backup_key:
-                _dash_backup_session_keys(backup_key, prefixes)
-            return
         render()
         if "_dash_repaint_emit" in st.session_state:
             _emit = st.session_state.pop("_dash_repaint_emit")
@@ -8917,84 +8844,6 @@ def _dash_mount_tab_paint(
                 _dash_click_repaint_tabs([int(_emit)])
 
     _dash_tab_paint()
-
-
-def _dash_schedule_tab_autoload() -> None:
-    """보이는 탭을 그린 뒤, 나머지 탭 조각을 하나씩 연다. 사용자가 탭을 누르지 않는다."""
-    if (
-        st.session_state.get("_drive_deferred_sync_pending")
-        and not st.session_state.get("_drive_deferred_sync_ran")
-    ):
-        return
-    gen = int(st.session_state.get("_dash_autoload_gen") or 0)
-    open_idx = int(st.session_state.get("_dash_seen_tab") or 0)
-    components.html(
-        f"""
-        <script>
-        (function () {{
-          var doc = window.parent.document;
-          var gen = {gen};
-          var openIdx = {open_idx};
-          if (doc.__dashAutoloadGen === gen) return;
-          doc.__dashAutoloadGen = gen;
-          var i = 0, n = 16, tries = 0;
-          function idle() {{
-            var st = doc.querySelector("[data-test-script-state]");
-            return !st || st.getAttribute("data-test-script-state") !== "running";
-          }}
-          function go() {{
-            if (doc.__dashAutoloadGen !== gen || i >= n) return;
-            if (!idle()) {{ setTimeout(go, 200); return; }}
-            var idx = i;
-            var btn = doc.querySelector('[class*="st-key-_dash_autoload_tab_' + idx + '"] button');
-            if (idx === openIdx || !btn) {{
-              i += 1; tries = 0; setTimeout(go, 40); return;
-            }}
-            try {{ btn.click(); }} catch (e) {{}}
-            var seen = false;
-            var watch = function (k) {{
-              if (doc.__dashAutoloadGen !== gen) return;
-              if (!idle()) seen = true;
-              if (seen && idle()) {{ i += 1; tries = 0; setTimeout(go, 180); return; }}
-              if (!seen && k >= 12) {{
-                tries += 1;
-                if (tries < 3) {{ setTimeout(go, 160); return; }}
-                i += 1; tries = 0; setTimeout(go, 40); return;
-              }}
-              setTimeout(function () {{ watch(k + 1); }}, 80);
-            }};
-            setTimeout(function () {{ watch(0); }}, 200);
-          }}
-          setTimeout(go, 500);
-        }})();
-        </script>
-        """,
-        height=0,
-    )
-
-
-def _dash_click_autoload_tab(idx: int) -> None:
-    """지도 자동 조회처럼, 전체 새로고침 없이 그 탭 조각만 연다."""
-    components.html(
-        f"""
-        <script>
-        (function () {{
-          var doc = window.parent.document;
-          var n = 0;
-          function go() {{
-            var btn = doc.querySelector('[class*="st-key-_dash_autoload_tab_{int(idx)}"] button');
-            if (!btn) {{
-              if (n++ < 40) setTimeout(go, 200);
-              return;
-            }}
-            try {{ btn.click(); }} catch (e) {{}}
-          }}
-          setTimeout(go, 80);
-        }})();
-        </script>
-        """,
-        height=0,
-    )
 
 
 def _dash_refresh_name_view(
@@ -17039,6 +16888,8 @@ def render_frozen_styler_html(
 
 def _dash_consume_deferred_cloud_drive_sync() -> None:
     """1pass UI를 유지한 채 Drive를 한 번만 확인. 매출·주소 등이 바뀐 경우에만 전체 rerun."""
+    if not _is_streamlit_cloud():
+        return
     if st.session_state.get("_drive_deferred_sync_ran"):
         st.session_state.pop("_drive_deferred_sync_pending", None)
         return
@@ -17060,8 +16911,8 @@ def _dash_consume_deferred_cloud_drive_sync() -> None:
         # 변경이 없으면 다운로드도, 아래 rerun/재렌더도 생기지 않아 부팅이 가볍다.
         res = sync_dashboard_copy_on_boot(
             CACHE_DIR,
-            force_refresh=not _is_streamlit_cloud(),
-            include_worklog=not _is_streamlit_cloud(),
+            force_refresh=False,
+            include_worklog=False,
         )
     except Exception as exc:
         res = {"ok": False, "error": str(exc), "copied": []}
@@ -17086,7 +16937,6 @@ def _dash_consume_deferred_cloud_drive_sync() -> None:
         # 본문이 고정바 밑으로 밀려 들어가고 로딩감을 키운다. 스티키 스크립트의
         # MutationObserver/interval 이 데이터 갱신 후 DOM 변화를 스스로 재측정한다.
         st.rerun()
-    _dash_schedule_tab_autoload()
 
 
 @st.fragment(run_every=datetime.timedelta(seconds=2))
@@ -17167,11 +17017,12 @@ if restore_locked_latest is not None and not st.session_state.get("_data_lock_re
 _drive_autoload_res = None
 _on_cloud_boot = _is_streamlit_cloud()
 if (
-    not st.session_state.get("_drive_copy_boot_sync_done")
+    _on_cloud_boot
+    and not st.session_state.get("_drive_copy_boot_sync_done")
     and not st.session_state.get("_drive_deferred_sync_ran")
     and _cache_has_dashboard_data(CACHE_DIR)
 ):
-    # 1pass: 캐시로 첫 탭을 바로 표시. Drive·uproad는 fragment가 2초 뒤 확인.
+    # 1pass: 캐시로 전 탭 즉시 표시. Drive는 fragment가 2초 뒤 확인(불필요 rerun 금지).
     st.session_state["_drive_copy_boot_sync_done"] = True
     st.session_state["_drive_deferred_sync_pending"] = True
 elif not st.session_state.get("_drive_copy_boot_sync_done") and sync_dashboard_copy_on_boot is not None:
@@ -18100,9 +17951,6 @@ if st.session_state.pop("_dash_sales_cache_cleared", False):
         cached_tab3_pivots.clear()
     except Exception:
         pass
-    for _i in range(16):
-        st.session_state.pop(f"_dash_tab_painted_{_i}", None)
-    st.session_state["_dash_autoload_gen"] = int(st.session_state.get("_dash_autoload_gen") or 0) + 1
 
 # 단 0.01초 만에 메모리에서 정제 완료된 데이터를 즉시 꺼내옴
 full_df = get_fast_processed_full_df(
@@ -18138,13 +17986,6 @@ years = ["2026"]
 @st.fragment
 def _dash_filter_and_tabs_fragment() -> None:
     """Top filter + tabs; fragment rerun skips file/Drive reload."""
-    # 새로고침·재시작은 탭줄이 첫 탭이다. 저장 번호만 그리면 첫 화면이 빈다.
-    # 이미 채운 탭 표시는 지워서, 첫 실행은 보이는 탭만 계산하고 나머지는 자동으로 다시 연다.
-    if not _dash_is_fragment_rerun():
-        st.session_state["_dash_seen_tab"] = 0
-        for _i in range(16):
-            st.session_state.pop(f"_dash_tab_painted_{_i}", None)
-        st.session_state["_dash_autoload_gen"] = int(st.session_state.get("_dash_autoload_gen") or 0) + 1
     _dash_vat_chip_css()
     global latest_update_str, selected_staff, selected_item, selected_client, selected_client_names
     global df_base, df_client_filtered, df_f
@@ -18197,8 +18038,7 @@ def _dash_filter_and_tabs_fragment() -> None:
                 div[class*="st-key-_dash_filter_clear_"],
                 div[class*="st-key-_dash_reload_tab_"],
                 div[class*="st-key-_dash_remember_tab_"],
-                div[class*="st-key-_dash_repaint_tab_"],
-                div[class*="st-key-_dash_autoload_tab_"] {
+                div[class*="st-key-_dash_repaint_tab_"] {
                   display: none !important; height: 0 !important; margin: 0 !important; padding: 0 !important;
                 }
                 </style>""",
@@ -18686,7 +18526,7 @@ def _dash_filter_and_tabs_fragment() -> None:
         st.session_state["_dash_cloud_active_tab_inject_ver"] = _ACTIVE_TAB_INJECT_VER
     # Tab 1: 📌 영업 종합 요약
     with tab1:
-        if False:
+        if _dash_skip_inactive_on_filter(0):
             _dash_inactive_tab_keep(0)
         else:
             def _dash_body_0():
@@ -19635,7 +19475,7 @@ def _dash_filter_and_tabs_fragment() -> None:
 
     # Tab 2: 🏢 거래처 분석
     with tab2:
-        if False:
+        if _dash_skip_inactive_on_filter(1):
             _dash_inactive_tab_keep(1)
         else:
             def _dash_body_1():
@@ -20589,7 +20429,7 @@ def _dash_filter_and_tabs_fragment() -> None:
             _dash_mount_tab_paint(1, _dash_body_1)
     # Tab 3: 📦 품목 및 단가 분석
     with tab3:
-        if False:
+        if _dash_skip_inactive_on_filter(2):
             _dash_inactive_tab_keep(2)
         else:
             def _dash_body_2():
@@ -21013,7 +20853,7 @@ def _dash_filter_and_tabs_fragment() -> None:
 
     # Tab 4: 👤 담당자 & 상세내역
     with tab4:
-        if False:
+        if _dash_skip_inactive_on_filter(3):
             _dash_inactive_tab_keep(3)
         else:
             def _dash_body_3():
@@ -21327,7 +21167,7 @@ def _dash_filter_and_tabs_fragment() -> None:
             _dash_mount_tab_paint(3, _dash_body_3)
     # Tab 5: 📌 채권 관리
     with tab5:
-        if False:
+        if _dash_skip_inactive_on_filter(4):
             _dash_inactive_tab_keep(4)
         else:
             def _dash_body_4():
@@ -21653,9 +21493,10 @@ def _dash_filter_and_tabs_fragment() -> None:
             _dash_mount_tab_paint(4, _dash_body_4)
     # Tab 6: 📍 대한민국 V-World 고해상도 한글/위성 지도 적용
     with tab6:
-        if False:
-            _dash_inactive_tab_keep(5)
-        else:
+        _defer_tab6 = _dash_should_defer_light_tab(5)
+        if _defer_tab6:
+            _dash_defer_light_tab_stub("📍 카카오맵", 5)
+        if not _defer_tab6:
             def _dash_body_5():
                 t6_c1, t6_c2 = st.columns([4, 1])
                 _t6_map_df = st.session_state.get("tab6_map_df")
@@ -22033,9 +21874,10 @@ def _dash_filter_and_tabs_fragment() -> None:
             _dash_mount_tab_paint(5, _dash_body_5)
         # Tab 7: 🏭 설비 재고 현황
     with tab7:
-        if False:
-            _dash_inactive_tab_keep(6)
-        else:
+        _defer_tab7 = _dash_should_defer_light_tab(6)
+        if _defer_tab7:
+            _dash_defer_light_tab_stub("🏭 설비 재고 현황", 6)
+        if not _defer_tab7:
             def _dash_body_6():
                 t7_c1, t7_c2 = st.columns([4, 1])
                 with t7_c1:
@@ -22132,9 +21974,10 @@ def _dash_filter_and_tabs_fragment() -> None:
             _dash_mount_tab_paint(6, _dash_body_6)
         # Tab 8: 🛢️ 통합 탱크 재고
     with tab8:
-        if False:
-            _dash_inactive_tab_keep(7)
-        else:
+        _defer_tab8 = _dash_should_defer_light_tab(7)
+        if _defer_tab8:
+            _dash_defer_light_tab_stub("🛢️ 통합 탱크 재고", 7)
+        if not _defer_tab8:
             def _dash_integrated_view(src):
                 """제목행이 있는 통합탱크 표는 가스품목 줄을 열로 맞춘다. 이 탭에서만 쓴다."""
                 if isinstance(src, pd.DataFrame) and "품목" in src.columns and "사용구분" in src.columns:
@@ -23046,9 +22889,10 @@ def _dash_filter_and_tabs_fragment() -> None:
                 st.warning(f"보고서 엑셀 생성 실패: {_xlsx_err}")
 
     with tab9:
-        if False:
-            _dash_inactive_tab_keep(8)
-        else:
+        _defer_tab9 = _dash_should_defer_light_tab(8)
+        if _defer_tab9:
+            _dash_defer_light_tab_stub("📈 수익성 분석", 8)
+        elif not _defer_tab9:
             def _dash_body_8():
                 _render_profitability_analysis_tab(latest_update_str)
             _dash_mount_tab_paint(8, _dash_body_8)
@@ -23056,8 +22900,15 @@ def _dash_filter_and_tabs_fragment() -> None:
     if _DASH_CLOUD_TABS:
         with tab10:
             # 업무일지 — 로컬·Cloud 공통 (8501 통합)
-            def _dash_body_worklog():
-                try:
+            try:
+                if _dash_should_defer_heavy_tab(_DASH_TAB_WORKLOG):
+                    _dash_defer_heavy_stub(
+                        "📝 일일업무일지",
+                        _DASH_TAB_WORKLOG,
+                        "_dash_bak_worklog",
+                        _DASH_WL_STATE_PREFIXES,
+                    )
+                else:
                     _dash_restore_session_keys("_dash_bak_worklog")
 
                     import worklog_tab as _worklog_tab
@@ -23075,26 +22926,19 @@ def _dash_filter_and_tabs_fragment() -> None:
                         "_dash_bak_worklog",
                         _DASH_WL_STATE_PREFIXES,
                     )
-                except ModuleNotFoundError:
-                    st.error(
-                        "일일업무일지 모듈(`worklog_tab.py`)을 찾을 수 없습니다. "
-                        "배포 파일에 포함되었는지 확인해 주세요."
-                    )
+            except ModuleNotFoundError:
+                st.error(
+                    "일일업무일지 모듈(`worklog_tab.py`)을 찾을 수 없습니다. "
+                    "배포 파일에 포함되었는지 확인해 주세요."
+                )
+                st.info("다른 탭은 정상 이용 가능합니다.")
+            except Exception as _wl_err:
+                if is_touch_ui():
+                    st.error("일일업무일지 탭을 표시하지 못했습니다. 잠시 후 새로고침해 주세요.")
                     st.info("다른 탭은 정상 이용 가능합니다.")
-                except Exception as _wl_err:
-                    if is_touch_ui():
-                        st.error("일일업무일지 탭을 표시하지 못했습니다. 잠시 후 새로고침해 주세요.")
-                        st.info("다른 탭은 정상 이용 가능합니다.")
-                    else:
-                        st.error(f"일일업무일지 탭 오류: {_wl_err}")
-                        st.info("다른 탭은 정상 이용 가능합니다.")
-
-            _dash_mount_tab_paint(
-                _DASH_TAB_WORKLOG,
-                _dash_body_worklog,
-                backup_key="_dash_bak_worklog",
-                prefixes=_DASH_WL_STATE_PREFIXES,
-            )
+                else:
+                    st.error(f"일일업무일지 탭 오류: {_wl_err}")
+                    st.info("다른 탭은 정상 이용 가능합니다.")
         _tab_market = tab11
         _tab_letter = tab12
         _tab_market_idx = _DASH_TAB_MARKET
@@ -23106,8 +22950,15 @@ def _dash_filter_and_tabs_fragment() -> None:
 
     with _tab_market:
         # 시장조사 탭 전용 — 다른 탭과 공유 상태/헬퍼를 쓰지 않음.
-        def _dash_body_market():
-            try:
+        try:
+            if _dash_should_defer_heavy_tab(_tab_market_idx):
+                _dash_defer_heavy_stub(
+                    "🔎 시장조사",
+                    _tab_market_idx,
+                    "_dash_bak_market",
+                    _DASH_MR_STATE_PREFIXES,
+                )
+            else:
                 _dash_restore_session_keys("_dash_bak_market")
 
                 import market_research_tab as _mr_tab
@@ -23122,28 +22973,28 @@ def _dash_filter_and_tabs_fragment() -> None:
                     sys.modules["market_research_tab"] = _mr_tab
                 _mr_tab.render_market_research_tab(latest_update_str)
                 _dash_backup_session_keys("_dash_bak_market", _DASH_MR_STATE_PREFIXES)
-            except ModuleNotFoundError:
-                st.error(
-                    "시장조사 모듈(`market_research_tab.py`)을 찾을 수 없습니다. "
-                    "배포 파일에 포함되었는지 확인해 주세요."
-                )
-                st.info("다른 탭은 정상 이용 가능합니다.")
-            except Exception as _mr_err:
-                st.error(f"시장조사 탭 오류: {_mr_err}")
-                st.info("다른 탭은 정상 이용 가능합니다. 새로고침 후에도 같으면 관리자에게 오류 문구를 보내 주세요.")
-
-        _dash_mount_tab_paint(
-            _tab_market_idx,
-            _dash_body_market,
-            backup_key="_dash_bak_market",
-            prefixes=_DASH_MR_STATE_PREFIXES,
-        )
+        except ModuleNotFoundError:
+            st.error(
+                "시장조사 모듈(`market_research_tab.py`)을 찾을 수 없습니다. "
+                "배포 파일에 포함되었는지 확인해 주세요."
+            )
+            st.info("다른 탭은 정상 이용 가능합니다.")
+        except Exception as _mr_err:
+            st.error(f"시장조사 탭 오류: {_mr_err}")
+            st.info("다른 탭은 정상 이용 가능합니다. 새로고침 후에도 같으면 관리자에게 오류 문구를 보내 주세요.")
 
     if _tab_letter is not None:
         with _tab_letter:
             # 공문 — 로컬·Cloud 공통 (8501 통합)
-            def _dash_body_letter():
-                try:
+            try:
+                if _dash_should_defer_heavy_tab(_DASH_TAB_LETTER):
+                    _dash_defer_heavy_stub(
+                        "📨 메일",
+                        _DASH_TAB_LETTER,
+                        "_dash_bak_letter",
+                        _DASH_PI_STATE_PREFIXES,
+                    )
+                else:
                     _dash_restore_session_keys("_dash_bak_letter")
 
                     import price_increase_tab as _pi_tab
@@ -23159,25 +23010,20 @@ def _dash_filter_and_tabs_fragment() -> None:
                     _pi_df = full_df if isinstance(full_df, pd.DataFrame) else pd.DataFrame()
                     _pi_tab.render_price_increase_tab(_pi_df, latest_update_str=latest_update_str)
                     _dash_backup_session_keys("_dash_bak_letter", _DASH_PI_STATE_PREFIXES)
-                except ModuleNotFoundError:
-                    st.error(
-                        "공문 모듈(`price_increase_tab.py`)을 찾을 수 없습니다. "
-                        "배포 파일에 포함되었는지 확인해 주세요."
-                    )
-                    st.info("다른 탭은 정상 이용 가능합니다.")
-                except Exception as _pi_err:
-                    st.error(f"메일 탭 오류: {_pi_err}")
-                    st.info("다른 탭은 정상 이용 가능합니다.")
-
-            _dash_mount_tab_paint(
-                _DASH_TAB_LETTER,
-                _dash_body_letter,
-                backup_key="_dash_bak_letter",
-                prefixes=_DASH_PI_STATE_PREFIXES,
-            )
+            except ModuleNotFoundError:
+                st.error(
+                    "공문 모듈(`price_increase_tab.py`)을 찾을 수 없습니다. "
+                    "배포 파일에 포함되었는지 확인해 주세요."
+                )
+                st.info("다른 탭은 정상 이용 가능합니다.")
+            except Exception as _pi_err:
+                st.error(f"메일 탭 오류: {_pi_err}")
+                st.info("다른 탭은 정상 이용 가능합니다.")
 
         with tab13:
-            def _dash_body_calendar():
+            if _dash_skip_inactive_on_filter(12):
+                _dash_inactive_tab_keep(12)
+            else:
                 try:
                     import google_calendar_tab as _gc_tab
 
@@ -23212,11 +23058,11 @@ def _dash_filter_and_tabs_fragment() -> None:
                     st.error(f"구글캘린더 탭 오류: {_gc_err}")
                     st.info("다른 탭은 정상 이용 가능합니다.")
 
-            _dash_mount_tab_paint(12, _dash_body_calendar)
-
     if tab_biz is not None:
         with tab_biz:
-            def _dash_body_biz():
+            if _dash_skip_inactive_on_filter(14):
+                _dash_inactive_tab_keep(14)
+            else:
                 try:
                     import biz_plan_tab as _bp_tab
 
@@ -23231,11 +23077,11 @@ def _dash_filter_and_tabs_fragment() -> None:
                 except Exception as _bp_err:
                     st.error(f"분기 사업분석 탭 오류: {_bp_err}")
 
-            _dash_mount_tab_paint(14, _dash_body_biz)
-
     if tab_quote is not None:
         with tab_quote:
-            def _dash_body_quote():
+            if _dash_skip_inactive_on_filter(13):
+                _dash_inactive_tab_keep(13)
+            else:
                 try:
                     import quote_tab as _qt_tab
 
@@ -23250,11 +23096,11 @@ def _dash_filter_and_tabs_fragment() -> None:
                 except Exception as _qt_err:
                     st.error(f"견적서 탭 오류: {_qt_err}")
 
-            _dash_mount_tab_paint(13, _dash_body_quote)
-
     if tab_proposal is not None:
         with tab_proposal:
-            def _dash_body_proposal():
+            if _dash_skip_inactive_on_filter(15):
+                _dash_inactive_tab_keep(15)
+            else:
                 try:
                     import biz_proposal_tab as _bpr_tab
 
@@ -23268,8 +23114,6 @@ def _dash_filter_and_tabs_fragment() -> None:
                 except Exception as _bpr_err:
                     st.error(f"사업계획서 탭 오류: {_bpr_err}")
 
-            _dash_mount_tab_paint(15, _dash_body_proposal)
-
     _dash_inject_filter_select_script_for_run()
     # 첫 워밍만 stale 초기화. 매 run마다 비우면 스킵된 탭(사업계획서 등)이 빈 채 remount가 막힌다.
     if not st.session_state.get("_dash_tabs_warmed"):
@@ -23279,7 +23123,6 @@ def _dash_filter_and_tabs_fragment() -> None:
         st.session_state["_dash_tabs_warmed"] = True
     else:
         st.session_state["_dash_filter_changed_flag"] = bool(_dash_stale_tabs_set())
-    _dash_schedule_tab_autoload()
     st.session_state["_dash_full_tabs_once"] = True
     # 탭 본문 그린 뒤 stale 재동기화 — 스킵된 탭은 클릭 시 remount
     _dash_sync_stale_tabs_js()
@@ -23295,7 +23138,7 @@ _dash_install_tab_opener()
 
 
 # Cloud: 시드 캐시로 먼저 그리고, Drive는 백그라운드 fragment에서만 확인
-if st.session_state.get("_drive_deferred_sync_pending"):
+if _is_streamlit_cloud() and st.session_state.get("_drive_deferred_sync_pending"):
     _dash_cloud_drive_followup_fragment()
 
 
@@ -23325,8 +23168,7 @@ def _dash_map_autowarm_fragment() -> None:
     st.session_state["show_map"] = True
     st.session_state["map_force_rebuild"] = True
     st.session_state["_dash_map_autowarm_done"] = True
-    # 전체 앱을 다시 열면 이미 그린 탭까지 다시 계산한다. 지도 조각만 연다.
-    _dash_click_autoload_tab(5)
+    st.rerun()
 
 
 if not st.session_state.get("_dash_map_autowarm_done"):
