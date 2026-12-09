@@ -3097,85 +3097,10 @@ def _pi_parse_mail_price_lines(body: str) -> tuple[list[dict], str]:
     return items, effective
 
 
-def _pi_hist_sibling_price_items(client: str) -> tuple[list[dict], str]:
-    """같은 거래처의 다른 발송에 남아 있는 단가표. (품목, 시행일)."""
-    want = _norm_name(client)
-    if not want:
-        return [], ""
-    try:
-        log = load_sent_log()
-    except Exception:
-        return [], ""
-    if log is None or getattr(log, "empty", True) or "client" not in getattr(log, "columns", []):
-        return [], ""
-    for _, row in log.iloc[::-1].iterrows():
-        if _norm_name(str(row.get("client") or "")) != want:
-            continue
-        kw = row.get("letter_kwargs")
-        if isinstance(kw, str) and kw.strip():
-            try:
-                kw = json.loads(kw)
-            except Exception:
-                kw = {}
-        if isinstance(kw, dict):
-            raw = kw.get("items")
-            if isinstance(raw, list):
-                rows = _selected_items(
-                    _normalize_items_selection(
-                        [dict(it) for it in raw if isinstance(it, dict)]
-                    )
-                )
-                if _pi_preview_has_price_items(rows):
-                    return rows, str(kw.get("effective") or "").strip()
-        found, effective = _pi_parse_mail_price_lines(_sent_log_body_text(row.get("body")))
-        if found:
-            return found, effective
-    return [], ""
-
-
-def _pi_hist_sales_price_items(client: str) -> list[dict]:
-    """발송 기록에 단가가 전혀 없을 때 매출 최종단가를 공문 표로 올린다."""
-    who = str(client or "").strip()
-    if not who:
-        return []
-    try:
-        sales = st.session_state.get("_pi_sales_df_cache")
-    except Exception:
-        return []
-    if not isinstance(sales, pd.DataFrame) or sales.empty:
-        return []
-    try:
-        table = latest_unit_prices(sales, who)
-        items = _init_items_from_prices(who, table, 0.0)
-    except Exception:
-        return []
-    rows = _selected_items(_normalize_items_selection(items))
-    if not _pi_preview_has_price_items(rows):
-        return []
-    return rows
-
-
-def _pi_recover_hist_price_table(client: str, own_body: str) -> tuple[list[dict], str, str]:
-    """로그 letter_kwargs에 단가가 없을 때 공문에 올릴 표.
-
-    반환: (품목, 출처 body|sibling|sales, 시행일)
-    """
-    found, effective = _pi_parse_mail_price_lines(own_body)
-    if found:
-        return found, "body", effective
-    found, effective = _pi_hist_sibling_price_items(client)
-    if found:
-        return found, "sibling", effective
-    found_sales = _pi_hist_sales_price_items(client)
-    if found_sales:
-        return found_sales, "sales", ""
-    return [], "", ""
-
-
 def _pi_normalize_preview_items(
     preview: dict | None, *, client: str = ""
 ) -> dict | None:
-    """발송에 저장된 단가표를 쓰고, 없으면 본문·다른 발송·매출 단가로 공문에 올린다."""
+    """발송에 저장된 단가표를 쓰고, 없으면 그 메일 본문에 적힌 단가만 올린다."""
     if not preview:
         return preview
     out = dict(preview)
@@ -3184,17 +3109,16 @@ def _pi_normalize_preview_items(
     source = ""
     recovered_eff = ""
     if not _pi_preview_has_price_items(items):
-        filled = _pi_hist_price_items(str(out.get("client") or client or ""))
-        if filled:
-            items = [dict(it) for it in filled]
-            estimated = True
-            source = "raise"
+        found, recovered_eff = _pi_parse_mail_price_lines(str(out.get("source_body") or ""))
+        if found:
+            items = found
+            source = "body"
         else:
-            items, source, recovered_eff = _pi_recover_hist_price_table(
-                str(out.get("client") or client or ""),
-                str(out.get("source_body") or ""),
-            )
-            estimated = source in ("sibling", "sales")
+            filled = _pi_hist_price_items(str(out.get("client") or client or ""))
+            if filled:
+                items = [dict(it) for it in filled]
+                estimated = True
+                source = "raise"
     out["items"] = items
     out["items_missing"] = not _pi_preview_has_price_items(items)
     out["items_estimated"] = bool(estimated and not out["items_missing"])
@@ -3212,9 +3136,8 @@ def _pi_normalize_preview_items(
 def sent_letter_preview_fields(row) -> dict | None:
     """발송이력용 공문 미리보기.
 
-    단가표는 발송 로그 letter_kwargs.items 를 우선한다.
-    예전 로그에 표가 없으면 메일 본문 단가, 같은 거래처의 다른 발송,
-    매출 최종단가 순으로 공문에 올린다.
+    단가표는 그 발송에 저장된 표를 우선하고, 없으면 그 메일 본문에 적힌 단가만 붙인다.
+    다른 발송이나 매출 단가로 채우지 않는다.
     """
     client_hint = ""
     source_body = ""
@@ -3437,16 +3360,7 @@ def _render_pi_sent_history() -> None:
                 st.caption("이전 발송은 공문 원본이 없어 메일 본문으로 공문을 복원했습니다.")
             price_source = str(preview.get("items_source") or "")
             if price_source == "body":
-                st.caption("메일 본문에 적힌 단가를 공문 단가표로 올렸습니다.")
-            elif price_source == "sibling":
-                st.caption(
-                    "이 발송에는 단가표가 없어, 같은 거래처의 다른 발송에 적힌 단가를 공문에 올렸습니다."
-                )
-            elif price_source == "sales":
-                st.caption(
-                    "이 발송에는 단가표가 없어, 매출 최종단가를 공문 단가표로 올렸습니다. "
-                    "보낸 PDF와 다를 수 있습니다."
-                )
+                st.caption("보낸 메일에 적힌 단가를 공문 단가표로 올렸습니다.")
             elif preview.get("items_estimated"):
                 st.caption(
                     "발송 로그에 단가가 없어, 같은 거래처의 저장된 인상표로 표시했습니다. "
