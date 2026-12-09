@@ -3303,11 +3303,21 @@ def _pi_excel_width_px(width: float) -> int:
     return max(1, int(((256 * w + int(128 / 7)) / 256) * mdw))
 
 
+def _pi_row_height_pt(ws, row: int) -> float:
+    """행 높이(pt). 0은 접힌 행이다. 비어 있을 때만 시트 기본 높이를 쓴다."""
+    height = ws.row_dimensions[row].height
+    if height is None:
+        return float(ws.sheet_format.defaultRowHeight or 15)
+    return float(height)
+
+
 def _pi_row_height_px(ws, row: int) -> int:
-    h = ws.row_dimensions[row].height
-    if not h:
-        h = float(ws.sheet_format.defaultRowHeight or 15)
-    return max(1, int(round(float(h) * 96 / 72)))
+    return max(0, int(round(_pi_row_height_pt(ws, row) * 96 / 72)))
+
+
+def _pi_mm_pt(mm: float) -> float:
+    """보낸 공문 PDF(mm)와 같은 길이를 엑셀 행 높이(pt)로."""
+    return float(mm) * 72.0 / 25.4
 
 
 def _pi_print_bounds(ws) -> tuple[int, int, int, int]:
@@ -3336,61 +3346,153 @@ def _pi_restore_template_body_heights(ws, template_path: str) -> None:
         src.close()
 
 
+def _pi_wrap_print_line(text: str, width_px: float) -> list[str]:
+    """한 줄을 넘기면 다음 행으로 보낸다.
+
+    미리보기 글꼴에서 한글은 1em보다 좁다. 1em으로 끊으면 끝 두 글자만 다음 줄로 떨어진다.
+    """
+    em = 10 * 96 / 72
+    max_units = max(8.0, (float(width_px) * 0.98) / em)
+    lines: list[str] = []
+    line = ""
+    units = 0.0
+    for ch in str(text or ""):
+        unit = 0.62 if ord(ch) < 128 else 0.92
+        if line and units + unit > max_units:
+            lines.append(line)
+            line = ch
+            units = unit
+        else:
+            line += ch
+            units += unit
+    if line:
+        lines.append(line)
+    return lines or [str(text or "")]
+
+
 def _pi_write_print_body(ws, text: str, min_c: int, max_c: int) -> None:
-    """본문 문단을 양식 칸 너비에 맞춰 넣는다. 양식에 남아 있던 다른 문장은 지운다."""
+    """본문 1·2·3·4 간격은 보낸 공문 PDF와 같다.
+
+    문단을 한 행에 넣고 글자 수로 높이를 잡으면 긴 문단 아래에만 빈칸이 생긴다.
+    줄마다 고정 높이(_PI_LINE_H), 번호 문단 사이만 고정 간격(_PI_SECTION_GAP).
+    """
     width_px = sum(
         _pi_excel_width_px(_pi_sheet_col_width(ws, col)) for col in range(min_c, max_c + 1)
     )
-    # 굴림체 10pt가 칸보다 넓어도 잘리지 않게 줄 수를 조금 넉넉히 잡는다.
-    per_line = max(16, int(width_px / (10 * 96 / 72) * 0.9))
+    line_h = _pi_mm_pt(_PI_LINE_H)
+    gap_h = _pi_mm_pt(_PI_SECTION_GAP)
     paras = [p.strip() for p in _pi_flow_letter_body(text).splitlines() if p.strip()]
     for row in range(16, 35):
         try:
             ws.cell(row, 3).value = None
         except Exception:
             pass
-        ws.row_dimensions[row].height = 6
     row = 16
     for idx, para in enumerate(paras):
-        if row > 34:
-            break
-        lines = max(1, (len(para) + per_line - 1) // per_line)
-        cell = ws.cell(row, 3, para)
-        cell.alignment = Alignment(horizontal="left", vertical="top", wrap_text=True)
-        ws.row_dimensions[row].height = max(18, lines * 15 + 2)
-        row += 1
-        if idx < len(paras) - 1 and row <= 34:
-            ws.row_dimensions[row].height = 8
+        for line in _pi_wrap_print_line(para, width_px):
+            if row > 34:
+                return
+            cell = ws.cell(row, 3, line)
+            cell.font = Font(name="굴림체", size=10)
+            cell.alignment = Alignment(horizontal="left", vertical="center", wrap_text=False)
+            ws.row_dimensions[row].height = line_h
             row += 1
-    # 본문 아래 빈 줄이 단가표를 하단으로 밀지 않게 접는다.
-    if row <= 34:
-        ws.row_dimensions[row].height = 8
-        for spare in range(row + 1, 35):
-            ws.row_dimensions[spare].height = 2
+        if idx < len(paras) - 1 and row <= 34:
+            ws.row_dimensions[row].height = gap_h
+            row += 1
 
 
-def _pi_open_gap_above_footer(ws) -> None:
-    """시행일과 대표자 사이에 한 줄을 두어 단가표가 로고에 붙지 않게 한다."""
-    rep_row, _company_row = _pi_footer_rows(ws)
-    if not rep_row:
+def _pi_print_content_height_pt(ws) -> float:
+    """A4에 배율까지 반영한 인쇄 가능 높이. 시트 행 높이 합이 이 값이면 한 장이다."""
+    margins = ws.page_margins
+    top = float(margins.top if margins.top is not None else 0.7480314960629921)
+    bottom = float(margins.bottom if margins.bottom is not None else 0.7480314960629921)
+    scale_raw = ws.page_setup.scale
+    try:
+        scale = float(scale_raw) / 100.0 if scale_raw and float(scale_raw) > 1.5 else float(scale_raw or 88) / 100.0
+    except (TypeError, ValueError):
+        scale = 0.88
+    if not 0.3 <= scale <= 1.5:
+        scale = 0.88
+    printable = (297.0 / 25.4 - top - bottom) * 72.0
+    return printable / scale
+
+
+def _pi_print_blocks(ws) -> tuple[int, int | None, int | None, int | None, int | None]:
+    """본문 마지막 행, 단가표 제목 행, 시행일 행, 대표자 행, 회사명 행."""
+    body_last = 15
+    table_first = None
+    table_last = None
+    for row in range(16, int(ws.max_row or 16) + 1):
+        value = ws.cell(row, 3).value
+        if not isinstance(value, str) or not value.strip():
+            continue
+        if table_first is None and "단가 조정" in value:
+            table_first = row
+            continue
+        if "시행 일자" in value:
+            table_last = row
+            continue
+        if table_first is None:
+            body_last = row
+    rep_row, company_row = _pi_footer_rows(ws)
+    return body_last, table_first, table_last, rep_row, company_row
+
+
+def _pi_insert_blank_row(ws, at_row: int) -> None:
+    ws.insert_rows(at_row, 1)
+    _unmerge_row(ws, at_row)
+    for col in range(1, 28):
+        try:
+            ws.cell(at_row, col).value = None
+        except Exception:
+            pass
+    ws.row_dimensions[at_row].height = 1
+
+
+def _pi_ensure_table_gap_rows(ws) -> None:
+    """본문·단가표·로고가 붙어 있으면 가운데 간격을 둘 빈 행을 하나 만든다."""
+    body_last, table_first, table_last, rep_row, _company_row = _pi_print_blocks(ws)
+    if table_first and table_first <= body_last + 1:
+        _pi_insert_blank_row(ws, table_first)
+        body_last, table_first, table_last, rep_row, _company_row = _pi_print_blocks(ws)
+    if table_last and rep_row and rep_row <= table_last + 1:
+        _pi_insert_blank_row(ws, rep_row)
+
+
+def _pi_center_table_between_body_and_logo(ws) -> None:
+    """단가표를 본문과 하단 로고 사이 남은 칸의 정중앙에 둔다.
+
+    로고 줄 높이를 양식대로 되돌린 뒤에 호출한다. 그 전에 재면
+    로고 높이가 빠진 만큼 간격이 커져 한 장을 넘긴다.
+    빈 줄을 접어 표를 본문이나 로고에 붙이지 않는다.
+    """
+    body_last, table_first, table_last, rep_row, company_row = _pi_print_blocks(ws)
+    if not table_first or not table_last or not rep_row or not company_row:
         return
-    eff_row = None
-    for row in range(16, rep_row):
-        for col in range(3, 28):
-            value = ws.cell(row, col).value
-            if isinstance(value, str) and "시행 일자" in value:
-                eff_row = row
-                break
-        if eff_row:
-            break
-    if eff_row is None or eff_row >= rep_row:
+    if table_first <= body_last or rep_row <= table_last:
         return
-    if rep_row == eff_row + 1:
-        ws.insert_rows(rep_row, 1)
-        ws.row_dimensions[rep_row].height = 14
-        return
-    for row in range(eff_row + 1, rep_row):
-        ws.row_dimensions[row].height = 14
+    min_c, min_r, _max_c, _max_r = _pi_print_bounds(ws)
+    del min_c
+    above = range(body_last + 1, table_first)
+    below = range(table_last + 1, rep_row)
+    used = 0.0
+    for row in range(min_r, company_row + 1):
+        if row in above or row in below:
+            continue
+        used += _pi_row_height_pt(ws, row)
+    each = max(12.0, (_pi_print_content_height_pt(ws) - used) / 2.0)
+
+    def _apply(rows: range, target: float) -> None:
+        found = list(rows)
+        if not found:
+            return
+        ws.row_dimensions[found[0]].height = target
+        for row in found[1:]:
+            ws.row_dimensions[row].height = 0
+
+    _apply(above, each)
+    _apply(below, each)
 
 
 def _pi_footer_rows(ws) -> tuple[int | None, int | None]:
@@ -3511,9 +3613,10 @@ def _pi_prepare_letter_print_sheet(ws, *, template_path: str, letter_body: str, 
                 ws["C9"].value = "문서번호 :"
         except Exception:
             pass
-    _pi_open_gap_above_footer(ws)
+    _pi_ensure_table_gap_rows(ws)
     _pi_move_footer_images(ws, template_path)
     _pi_restore_footer_merges(ws)
+    _pi_center_table_between_body_and_logo(ws)
     _pi_extend_print_area(ws)
 
 
@@ -3641,7 +3744,7 @@ def _pi_sheet_print_html(ws) -> tuple[str, int]:
         for col in range(min_c, max_c + 1)
     ]
     row_px = [
-        max(1, int(round(_pi_row_height_px(ws, row) * scale))) for row in range(min_r, max_r + 1)
+        max(0, int(round(_pi_row_height_px(ws, row) * scale))) for row in range(min_r, max_r + 1)
     ]
     sheet_w = sum(col_px)
     sheet_h = sum(row_px)
@@ -3663,6 +3766,8 @@ def _pi_sheet_print_html(ws) -> tuple[str, int]:
 
     rows_html: list[str] = []
     for row in range(min_r, max_r + 1):
+        if row_px[row - min_r] <= 0:
+            continue
         cells: list[str] = []
         for col in range(min_c, max_c + 1):
             if (row, col) in skip:
