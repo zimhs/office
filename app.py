@@ -1452,6 +1452,10 @@ def normalize_items_vectorized(df):
     df.loc[is_co2, "품목명"] = "CO2 (kg, Bulk)"
     df.loc[is_o2, "품목명"] = "O2 (kg, Bulk)"
     df.loc[is_n2, "품목명"] = "N2 (kg, Bulk)"
+    # 다른 탭 품목명은 kg로 유지. 공문 입력만 이 표시로 리터 벌크를 구분한다.
+    if bool(is_n2_liter.any()):
+        df["_pi_bulk_unit"] = ""
+        df.loc[is_n2_liter, "_pi_bulk_unit"] = "liter"
     return df
 def get_exact_original_price(series):
     s = series[series > 0]

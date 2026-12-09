@@ -1583,3 +1583,52 @@ def test_sent_letter_preview_does_not_borrow_other_mail_prices():
     assert preview.get("items_missing") is True
     assert preview.get("items") == []
     assert preview.get("items_source") == ""
+
+
+def test_letter_price_table_uses_liter_name_for_liter_bulk():
+    import pandas as pd
+    import price_increase_tab as pit
+    from unittest.mock import patch
+
+    sales = pd.DataFrame(
+        [
+            {
+                "거래처": "두산판금",
+                "품목명": "N2 (kg, Bulk)",
+                "_pi_bulk_unit": "liter",
+                "단가": 279,
+                "출고량": 10,
+                "매출일_dt": "2026-11-20",
+            },
+            {
+                "거래처": "두산판금",
+                "품목명": "O2 (kg, Bulk)",
+                "_pi_bulk_unit": "",
+                "단가": 180,
+                "출고량": 4,
+                "매출일_dt": "2026-11-18",
+            },
+            {
+                "거래처": "일반거래처",
+                "품목명": "N2 (kg, Bulk)",
+                "_pi_bulk_unit": "",
+                "단가": 225,
+                "출고량": 3,
+                "매출일_dt": "2026-11-19",
+            },
+        ]
+    )
+    with patch.object(pit.st, "session_state", {}, create=True):
+        liter_client = pit.latest_unit_prices(sales, "두산판금")
+        kg_client = pit.latest_unit_prices(sales, "일반거래처")
+    assert liter_client["품목명"].tolist() == ["N2 (liter, Bulk)", "O2 (kg, Bulk)"] or set(
+        liter_client["품목명"]
+    ) == {"N2 (liter, Bulk)", "O2 (kg, Bulk)"}
+    n2 = liter_client[liter_client["품목명"] == "N2 (liter, Bulk)"].iloc[0]
+    assert float(n2["기존단가"]) == 279
+    assert kg_client["품목명"].tolist() == ["N2 (kg, Bulk)"]
+    renamed = pit._pi_rename_liter_bulk_items(
+        [{"품목명": "N2 (kg, Bulk)", "기존단가": 279}],
+        liter_client,
+    )
+    assert renamed[0]["품목명"] == "N2 (liter, Bulk)"
