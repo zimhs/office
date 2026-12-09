@@ -3280,6 +3280,545 @@ def _pi_dataframe_selected_rows(state) -> list[int]:
         return []
 
 
+def _pi_sheet_col_width(ws, col_idx: int) -> float:
+    """열 너비. 구간으로 묶인 열은 그 구간의 너비를 쓴다."""
+    best = None
+    for dim in ws.column_dimensions.values():
+        if dim.min is None or dim.max is None or dim.width is None:
+            continue
+        if dim.min <= col_idx <= dim.max:
+            span = dim.max - dim.min
+            if best is None or span < best[0]:
+                best = (span, float(dim.width))
+    if best:
+        return best[1]
+    return float(ws.sheet_format.defaultColWidth or 8.43)
+
+
+def _pi_excel_width_px(width: float) -> int:
+    """엑셀 열 너비 → px. 양식 기본 글꼴(맑은 고딕 11) 숫자 너비 기준."""
+    w = float(width or 0)
+    mdw = 9
+    return max(1, int(((256 * w + int(128 / 7)) / 256) * mdw))
+
+
+def _pi_row_height_px(ws, row: int) -> int:
+    h = ws.row_dimensions[row].height
+    if not h:
+        h = float(ws.sheet_format.defaultRowHeight or 15)
+    return max(1, int(round(float(h) * 96 / 72)))
+
+
+def _pi_print_bounds(ws) -> tuple[int, int, int, int]:
+    """인쇄 영역. 없으면 양식 기본 C2:AA 마지막 행."""
+    from openpyxl.utils import range_boundaries
+
+    area = str(ws.print_area or "").split("!")[-1].replace("$", "")
+    if ":" in area:
+        min_c, min_r, max_c, max_r = range_boundaries(area)
+        return int(min_c), int(min_r), int(max_c), int(max_r)
+    return 3, 2, 27, int(ws.max_row or 43)
+
+
+def _pi_restore_template_body_heights(ws, template_path: str) -> None:
+    """단가표 때문에 줄인 본문 행 높이를 양식 높이로 되돌린다."""
+    if load_workbook is None or not template_path or not os.path.isfile(template_path):
+        return
+    src = load_workbook(template_path)
+    try:
+        base = src.active
+        for row in range(16, 35):
+            height = base.row_dimensions[row].height
+            if height:
+                ws.row_dimensions[row].height = height
+    finally:
+        src.close()
+
+
+def _pi_write_print_body(ws, text: str, min_c: int, max_c: int) -> None:
+    """본문 문단을 양식 칸 너비에 맞춰 넣는다. 양식에 남아 있던 다른 문장은 지운다."""
+    width_px = sum(
+        _pi_excel_width_px(_pi_sheet_col_width(ws, col)) for col in range(min_c, max_c + 1)
+    )
+    # 굴림체 10pt가 칸보다 넓어도 잘리지 않게 줄 수를 조금 넉넉히 잡는다.
+    per_line = max(16, int(width_px / (10 * 96 / 72) * 0.9))
+    paras = [p.strip() for p in _pi_flow_letter_body(text).splitlines() if p.strip()]
+    for row in range(16, 35):
+        try:
+            ws.cell(row, 3).value = None
+        except Exception:
+            pass
+        ws.row_dimensions[row].height = 6
+    row = 16
+    for idx, para in enumerate(paras):
+        if row > 34:
+            break
+        lines = max(1, (len(para) + per_line - 1) // per_line)
+        cell = ws.cell(row, 3, para)
+        cell.alignment = Alignment(horizontal="left", vertical="top", wrap_text=True)
+        ws.row_dimensions[row].height = max(18, lines * 15 + 2)
+        row += 1
+        if idx < len(paras) - 1 and row <= 34:
+            ws.row_dimensions[row].height = 8
+            row += 1
+
+
+def _pi_footer_rows(ws) -> tuple[int | None, int | None]:
+    """대표자 행, 회사명 행."""
+    rep_row = None
+    company_row = None
+    for row in range(1, int(ws.max_row or 1) + 1):
+        for col in range(1, 28):
+            value = ws.cell(row, col).value
+            if not isinstance(value, str):
+                continue
+            if rep_row is None and "대표자" in value:
+                rep_row = row
+            if company_row is None and "신 일 가 스" in value:
+                company_row = row
+        if rep_row and company_row:
+            break
+    return rep_row, company_row
+
+
+def _pi_restore_footer_merges(ws) -> None:
+    """행 삽입으로 풀린 대표자·회사명 병합을 양식대로 다시 붙인다."""
+    rep_row, company_row = _pi_footer_rows(ws)
+    if rep_row:
+        _unmerge_row(ws, rep_row)
+        for col in range(3, 16):
+            value = ws.cell(rep_row, col).value
+            if isinstance(value, str) and not value.strip():
+                ws.cell(rep_row, col).value = None
+        try:
+            ws.merge_cells(start_row=rep_row, start_column=16, end_row=rep_row, end_column=27)
+        except Exception:
+            pass
+        name = ws.cell(rep_row, 16)
+        name.alignment = Alignment(horizontal="center", vertical="center", wrap_text=False)
+    if company_row and rep_row and company_row - 1 > rep_row:
+        line = company_row - 1
+        _unmerge_row(ws, line)
+        try:
+            ws.merge_cells(start_row=line, start_column=3, end_row=line, end_column=27)
+        except Exception:
+            pass
+        rule = Border(bottom=Side(style="thin", color="B4B4B4"))
+        for col in range(3, 28):
+            try:
+                ws.cell(line, col).border = rule
+                ws.cell(line, col).value = None
+            except Exception:
+                pass
+    if company_row:
+        _unmerge_row(ws, company_row)
+        try:
+            ws.merge_cells(start_row=company_row, start_column=3, end_row=company_row, end_column=27)
+        except Exception:
+            pass
+        title = ws.cell(company_row, 3)
+        title.alignment = Alignment(horizontal="center", vertical="center", wrap_text=False)
+
+
+def _pi_move_footer_images(ws, template_path: str) -> None:
+    """하단 로고·도장을 대표자 줄에 두고, 그 줄 높이는 양식과 같게 둔다."""
+    rep_row, company_row = _pi_footer_rows(ws)
+    if not rep_row:
+        return
+    rep_h, line_h, name_h = 54.0, 18.0, 22.5
+    if load_workbook is not None and template_path and os.path.isfile(template_path):
+        src = load_workbook(template_path)
+        try:
+            base = src.active
+            if base.row_dimensions[41].height:
+                rep_h = float(base.row_dimensions[41].height)
+            if base.row_dimensions[42].height:
+                line_h = float(base.row_dimensions[42].height)
+            if base.row_dimensions[43].height:
+                name_h = float(base.row_dimensions[43].height)
+        finally:
+            src.close()
+    ws.row_dimensions[rep_row].height = rep_h
+    if company_row and company_row - 1 > rep_row:
+        ws.row_dimensions[company_row - 1].height = line_h
+    if company_row:
+        ws.row_dimensions[company_row].height = name_h
+    for img in getattr(ws, "_images", []) or []:
+        anchor = getattr(img, "anchor", None)
+        origin = getattr(anchor, "_from", None)
+        if origin is None or int(origin.row) <= 5:
+            continue
+        origin.row = max(0, rep_row - 1)
+        if int(origin.col) >= 15:
+            origin.rowOff = 95250  # 도장은 대표자 이름 높이에 살짝 걸친다
+        else:
+            origin.rowOff = 0
+
+
+def _pi_extend_print_area(ws) -> tuple[int, int, int, int]:
+    """회사명까지 인쇄 영역에 포함한다."""
+    from openpyxl.utils import get_column_letter
+
+    min_c, min_r, max_c, max_r = _pi_print_bounds(ws)
+    last = max_r
+    for row in range(int(ws.max_row or max_r), min_r - 1, -1):
+        if any(ws.cell(row, col).value not in (None, "") for col in range(min_c, max_c + 1)):
+            last = max(last, row)
+            break
+    ws.print_area = f"{get_column_letter(min_c)}{min_r}:{get_column_letter(max_c)}{last}"
+    return min_c, min_r, max_c, last
+
+
+def _pi_prepare_letter_print_sheet(ws, *, template_path: str, letter_body: str, doc_no: str) -> None:
+    """인쇄용 시트. 본문은 보낸 공문, 배율·여백·로고 자리는 양식 그대로."""
+    _pi_restore_template_body_heights(ws, template_path)
+    min_c, _min_r, max_c, _max_r = _pi_print_bounds(ws)
+    _pi_write_print_body(ws, letter_body, min_c, max_c)
+    if not str(doc_no or "").strip():
+        try:
+            current = str(ws["C9"].value or "")
+            if current.startswith("문서번호"):
+                ws["C9"].value = "문서번호 :"
+        except Exception:
+            pass
+    _pi_move_footer_images(ws, template_path)
+    _pi_restore_footer_merges(ws)
+    _pi_extend_print_area(ws)
+
+
+def _pi_css_color(rgb: Any) -> str:
+    text = str(rgb or "")
+    if text.lower() in ("", "none", "00000000"):
+        return ""
+    if len(text) == 8:
+        text = text[2:]
+    if len(text) != 6:
+        return ""
+    return f"#{text}"
+
+
+def _pi_cell_font_css(cell, scale: float) -> str:
+    font = cell.font
+    name = str(getattr(font, "name", "") or "굴림체")
+    size = float(font.size or 10)
+    size = round(size * scale, 2)
+    weight = "700" if font.bold else "400"
+    color = "#111111"
+    try:
+        painted = _pi_css_color(getattr(font.color, "rgb", None))
+        if painted and painted.lower() not in ("#000000",):
+            color = painted
+    except Exception:
+        pass
+    stack = f"'{html_lib.escape(name)}','굴림체','GulimChe','굴림','Apple SD Gothic Neo',sans-serif"
+    return f"font-family:{stack};font-size:{size}pt;font-weight:{weight};color:{color};"
+
+
+def _pi_cell_fill_css(cell) -> str:
+    try:
+        fill = cell.fill
+        if not fill or not fill.fgColor:
+            return ""
+        if getattr(fill.fgColor, "type", None) != "rgb":
+            return ""
+        color = _pi_css_color(fill.fgColor.rgb)
+    except Exception:
+        return ""
+    if not color or color.lower() in ("#000000", "#ffffff"):
+        return ""
+    return f"background:{color};"
+
+
+def _pi_cell_border_css(cell) -> str:
+    sides = {"left": "border-left", "right": "border-right", "top": "border-top", "bottom": "border-bottom"}
+    parts: list[str] = []
+    border = cell.border
+    for key, css_name in sides.items():
+        side = getattr(border, key, None)
+        if not side or not side.style:
+            continue
+        color = "#64748B"
+        try:
+            painted = _pi_css_color(getattr(side.color, "rgb", None))
+            if painted:
+                color = painted
+        except Exception:
+            pass
+        parts.append(f"{css_name}:1px solid {color};")
+    return "".join(parts)
+
+
+def _pi_image_uris(ws) -> list[dict]:
+    import base64
+
+    boxes: list[dict] = []
+    for img in getattr(ws, "_images", []) or []:
+        try:
+            raw = img._data()
+        except Exception:
+            continue
+        if not raw:
+            continue
+        if raw[:8] == b"\x89PNG\r\n\x1a\n":
+            mime = "image/png"
+        elif raw[:2] == b"\xff\xd8":
+            mime = "image/jpeg"
+        elif raw[:6] in (b"GIF87a", b"GIF89a"):
+            mime = "image/gif"
+        else:
+            continue
+        anchor = img.anchor
+        origin = getattr(anchor, "_from", None)
+        ext = getattr(anchor, "ext", None)
+        if origin is None or ext is None:
+            continue
+        boxes.append(
+            {
+                "uri": f"data:{mime};base64,{base64.b64encode(raw).decode('ascii')}",
+                "col": int(origin.col),
+                "row": int(origin.row),
+                "col_off": int(getattr(origin, "colOff", 0) or 0),
+                "row_off": int(getattr(origin, "rowOff", 0) or 0),
+                "cx": int(getattr(ext, "cx", 0) or 0),
+                "cy": int(getattr(ext, "cy", 0) or 0),
+            }
+        )
+    return boxes
+
+
+def _pi_sheet_print_html(ws) -> tuple[str, int]:
+    """양식 시트를 엑셀 인쇄 설정(배율·여백·가운데) 그대로 HTML로 만든다."""
+    from openpyxl.utils import get_column_letter
+
+    min_c, min_r, max_c, max_r = _pi_print_bounds(ws)
+    scale_raw = ws.page_setup.scale
+    try:
+        scale = float(scale_raw) / 100.0 if scale_raw and float(scale_raw) > 1.5 else float(scale_raw or 88) / 100.0
+    except (TypeError, ValueError):
+        scale = 0.88
+    if not 0.3 <= scale <= 1.5:
+        scale = 0.88
+    margins = ws.page_margins
+    top = float(margins.top if margins.top is not None else 0.75)
+    right = float(margins.right if margins.right is not None else 0.71)
+    bottom = float(margins.bottom if margins.bottom is not None else 0.75)
+    left = float(margins.left if margins.left is not None else 0.71)
+    page_margin = f"{top:.2f}in {right:.2f}in {bottom:.2f}in {left:.2f}in"
+
+    col_px = [
+        max(1, int(round(_pi_excel_width_px(_pi_sheet_col_width(ws, col)) * scale)))
+        for col in range(min_c, max_c + 1)
+    ]
+    row_px = [
+        max(1, int(round(_pi_row_height_px(ws, row) * scale))) for row in range(min_r, max_r + 1)
+    ]
+    sheet_w = sum(col_px)
+    sheet_h = sum(row_px)
+
+    merge_map: dict[tuple[int, int], tuple[int, int]] = {}
+    skip: set[tuple[int, int]] = set()
+    for merged in ws.merged_cells.ranges:
+        if merged.max_row < min_r or merged.min_row > max_r:
+            continue
+        if merged.max_col < min_c or merged.min_col > max_c:
+            continue
+        r1, c1 = max(merged.min_row, min_r), max(merged.min_col, min_c)
+        r2, c2 = min(merged.max_row, max_r), min(merged.max_col, max_c)
+        merge_map[(r1, c1)] = (r2 - r1 + 1, c2 - c1 + 1)
+        for row in range(r1, r2 + 1):
+            for col in range(c1, c2 + 1):
+                if (row, col) != (r1, c1):
+                    skip.add((row, col))
+
+    rows_html: list[str] = []
+    for row in range(min_r, max_r + 1):
+        cells: list[str] = []
+        for col in range(min_c, max_c + 1):
+            if (row, col) in skip:
+                continue
+            cell = ws.cell(row, col)
+            span_r, span_c = merge_map.get((row, col), (1, 1))
+            value = cell.value
+            text = "" if value is None else str(value)
+            align = cell.alignment
+            horizontal = align.horizontal or "left"
+            vertical = align.vertical or "center"
+            if horizontal == "general":
+                horizontal = "left"
+            if vertical == "center":
+                vertical = "middle"
+            wrap = bool(align.wrap_text) or "\n" in text
+            white = "pre-wrap" if wrap else "nowrap"
+            c0 = col - min_c
+            span_w = sum(col_px[c0 : c0 + span_c])
+            span_attr = ""
+            if span_r > 1:
+                span_attr += f' rowspan="{span_r}"'
+            if span_c > 1:
+                span_attr += f' colspan="{span_c}"'
+            shown = html_lib.escape(text).replace("\n", "<br>")
+            style = (
+                f"box-sizing:border-box;width:{span_w}px;max-width:{span_w}px;"
+                f"{_pi_cell_font_css(cell, scale)}"
+                f"text-align:{horizontal};vertical-align:{vertical};"
+                f"{_pi_cell_fill_css(cell)}{_pi_cell_border_css(cell)}"
+                f"white-space:{white};overflow:hidden;padding:0 1px;line-height:1.15;"
+            )
+            cells.append(f"<td{span_attr} style=\"{style}\">{shown}</td>")
+        rows_html.append(
+            f'<tr style="height:{row_px[row - min_r]}px;">{"".join(cells)}</tr>'
+        )
+
+    images: list[str] = []
+    for box in _pi_image_uris(ws):
+        anchor_col = box["col"] + 1
+        anchor_row = box["row"] + 1
+        if anchor_col < min_c or anchor_row < min_r:
+            continue
+        x = sum(col_px[: max(0, anchor_col - min_c)]) + (box["col_off"] / 9525.0) * scale
+        y = sum(row_px[: max(0, anchor_row - min_r)]) + (box["row_off"] / 9525.0) * scale
+        iw = max(1, int(round((box["cx"] / 9525.0) * scale)))
+        ih = max(1, int(round((box["cy"] / 9525.0) * scale)))
+        images.append(
+            f'<img alt="" src="{box["uri"]}" style="position:absolute;left:{x:.1f}px;top:{y:.1f}px;'
+            f'width:{iw}px;height:{ih}px;">'
+        )
+
+    colgroup = "".join(f'<col style="width:{w}px">' for w in col_px)
+    pct = int(round(scale * 100))
+    # 화면에서는 칸 너비에 맞추고, 인쇄할 때만 엑셀 배율·여백을 쓴다.
+    page = f"""<!DOCTYPE html><html><head><meta charset="utf-8"><title>공문 인쇄</title>
+<style>
+@page {{ size: A4 portrait; margin: {page_margin}; }}
+html, body {{ margin:0; padding:0; background:#F8FAFC; }}
+.no-print {{ box-sizing:border-box; padding:8px 10px 4px; text-align:center; }}
+.no-print button {{ width:100%; max-width:420px; height:40px; border:1px solid #CBD5E1; border-radius:8px; background:#fff; color:#0F172A; font-size:14px; font-weight:600; cursor:pointer; }}
+.no-print .hint {{ display:block; margin-top:6px; color:#64748B; font:12px/1.4 sans-serif; }}
+.sheet {{ position:relative; width:{sheet_w}px; height:{sheet_h}px; margin:8px auto 12px; background:#fff; }}
+.sheet table {{ border-collapse:collapse; table-layout:fixed; width:{sheet_w}px; background:#fff; }}
+.sheet td {{ box-sizing:border-box; }}
+@media print {{
+  html, body {{ background:#fff !important; height:auto !important; }}
+  .no-print {{ display:none !important; }}
+  .sheet {{ transform:none !important; margin:0 auto !important; }}
+}}
+</style></head>
+<body>
+<div class="no-print">
+  <button type="button" id="pi-xl-print">인쇄하기</button>
+  <span class="hint">원본 엑셀 인쇄 설정입니다 (배율 {pct}%, 여백 동일). 브라우저 인쇄창에서 「용지에 맞춤」을 끄세요.</span>
+</div>
+<div class="sheet" id="pi-xl">
+<table><colgroup>{colgroup}</colgroup><tbody>{''.join(rows_html)}</tbody></table>
+{''.join(images)}
+</div>
+<script>
+(function(){{
+  var sheet = document.getElementById('pi-xl');
+  var btn = document.getElementById('pi-xl-print');
+  function fit(){{
+    if (!sheet) return;
+    sheet.style.transform = 'none';
+    var frame = window.frameElement;
+    var hostW = (frame && frame.clientWidth) ? frame.clientWidth : window.innerWidth;
+    var w = sheet.offsetWidth || {sheet_w};
+    var s = 1;
+    if (hostW && w > hostW - 12) s = (hostW - 12) / w;
+    sheet.style.transformOrigin = 'top center';
+    sheet.style.transform = 'scale(' + s + ')';
+    var h = Math.ceil((sheet.offsetHeight || {sheet_h}) * s + 78);
+    if (frame) {{
+      frame.style.height = h + 'px';
+      frame.setAttribute('height', String(h));
+      var host = frame.parentElement;
+      if (host) host.style.height = h + 'px';
+    }}
+  }}
+  function goPrint(){{
+    if (sheet) sheet.style.transform = 'none';
+    var fire = function(){{
+      try {{ window.focus(); window.print(); }} catch (e) {{}}
+      setTimeout(fit, 300);
+    }};
+    if (document.fonts && document.fonts.ready) document.fonts.ready.then(fire).catch(fire);
+    else setTimeout(fire, 200);
+  }}
+  if (btn) btn.addEventListener('click', function(ev){{ ev.preventDefault(); goPrint(); }});
+  window.addEventListener('beforeprint', function(){{ if (sheet) sheet.style.transform = 'none'; }});
+  if (document.readyState === 'complete') setTimeout(fit, 30);
+  else window.addEventListener('load', function(){{ setTimeout(fit, 30); }});
+}})();
+</script>
+</body></html>"""
+    del get_column_letter
+    return page, int(sheet_h + 78)
+
+
+def _pi_history_print_kwargs(preview: dict, client: str) -> dict:
+    """발송 이력 한 건을 엑셀 공문 인자로 만든다."""
+    kw = _pi_restore_letter_kwargs((preview or {}).get("letter_kwargs") or {})
+    who = str((preview or {}).get("client") or kw.get("client") or client or "").strip()
+    title = str((preview or {}).get("title") or kw.get("title") or "").strip()
+    doc_no = str((preview or {}).get("doc_no") or kw.get("doc_no") or "").strip()
+    effective = str((preview or {}).get("effective_s") or kw.get("effective") or "").strip()
+    items = list((preview or {}).get("items") or kw.get("items") or [])
+    send_date = (preview or {}).get("send_date") or kw.get("send_date") or date.today()
+    letter_body = str((preview or {}).get("letter_body") or "").strip()
+    paras = kw.get("letter_paras") if isinstance(kw.get("letter_paras"), dict) else {}
+    if not letter_body:
+        letter_body = _letter_paras_to_body_text(paras)
+    return {
+        "client": who,
+        "email": str(kw.get("email") or ""),
+        "title": title,
+        "body": letter_body,
+        "effective": effective,
+        "contact": str(kw.get("contact") or "031-366-0799"),
+        "items": items,
+        "doc_no": doc_no,
+        "send_date": send_date,
+        "letter_paras": paras,
+        "letter_body": letter_body,
+    }
+
+
+def _pi_letter_excel_print_html(preview: dict, client: str = "") -> tuple[str, int]:
+    """발송 이력 공문을 양식 엑셀 인쇄 미리보기 HTML로 만든다."""
+    fields = _pi_history_print_kwargs(preview, client)
+    raw = _build_letter_bytes(
+        client=fields["client"],
+        email=fields["email"],
+        title=fields["title"],
+        body=fields["body"],
+        effective=fields["effective"],
+        contact=fields["contact"],
+        items=list(fields["items"] or []),
+        doc_no=fields["doc_no"],
+        send_date=fields["send_date"] if isinstance(fields["send_date"], date) else date.today(),
+        letter_paras=fields["letter_paras"] if fields["letter_paras"] else None,
+    )
+    if load_workbook is None:
+        raise RuntimeError("openpyxl 필요")
+    wb = load_workbook(io.BytesIO(raw))
+    try:
+        ws = wb.active
+        _pi_prepare_letter_print_sheet(
+            ws,
+            template_path=resolve_letter_template(),
+            letter_body=str(fields["letter_body"] or ""),
+            doc_no=str(fields["doc_no"] or ""),
+        )
+        return _pi_sheet_print_html(ws)
+    finally:
+        wb.close()
+
+
+def _render_pi_history_excel_print(preview: dict, client: str) -> None:
+    """발송 이력 첨부 공문. 인쇄는 양식 엑셀 인쇄 미리보기."""
+    html, height = _pi_letter_excel_print_html(preview, client)
+    st.components.v1.html(html, height=height, scrolling=True)
+
+
 def _pi_hist_remember_selection() -> None:
     """발송 이력 표에서 줄 선택을 세션에 남긴다 (fragment 안에서도 본문이 열리게)."""
     rows = _pi_dataframe_selected_rows(st.session_state.get("pi_sent_hist_pick"))
@@ -3381,27 +3920,32 @@ def _render_pi_sent_history() -> None:
                     "이후 새로 보낸 메일부터는 보낸 단가가 그대로 저장됩니다."
                 )
             try:
-                _render_pi_live_letter_page(
-                    client=str(preview.get("client") or client),
-                    title=str(preview.get("title") or ""),
-                    doc_no=str(preview.get("doc_no") or ""),
-                    send_date=preview.get("send_date") or date.today(),
-                    effective_s=str(preview.get("effective_s") or ""),
-                    letter_body=str(preview.get("letter_body") or ""),
-                    items=list(preview.get("items") or []),
-                    compact=True,
-                    show_print=True,
+                _render_pi_history_excel_print(
+                    preview, client=str(preview.get("client") or client)
                 )
             except Exception as e:
-                st.warning(f"공문 미리보기 표시 실패: {e}")
-                st.text_area(
-                    "공문 본문",
-                    value=str(preview.get("letter_body") or ""),
-                    height=420,
-                    disabled=True,
-                    label_visibility="collapsed",
-                    key=f"pi_hist_letter_fallback_{pos_i}_{rec.get('ts')}",
-                )
+                st.warning(f"엑셀 인쇄 미리보기 표시 실패: {e}")
+                try:
+                    _render_pi_live_letter_page(
+                        client=str(preview.get("client") or client),
+                        title=str(preview.get("title") or ""),
+                        doc_no=str(preview.get("doc_no") or ""),
+                        send_date=preview.get("send_date") or date.today(),
+                        effective_s=str(preview.get("effective_s") or ""),
+                        letter_body=str(preview.get("letter_body") or ""),
+                        items=list(preview.get("items") or []),
+                        compact=True,
+                        show_print=True,
+                    )
+                except Exception:
+                    st.text_area(
+                        "공문 본문",
+                        value=str(preview.get("letter_body") or ""),
+                        height=420,
+                        disabled=True,
+                        label_visibility="collapsed",
+                        key=f"pi_hist_letter_fallback_{pos_i}_{rec.get('ts')}",
+                    )
             try:
                 pdf_bytes = _build_letter_pdf_bytes(
                     **_pi_restore_letter_kwargs(preview.get("letter_kwargs") or {})

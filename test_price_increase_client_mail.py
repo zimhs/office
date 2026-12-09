@@ -1632,3 +1632,42 @@ def test_letter_price_table_uses_liter_name_for_liter_bulk():
         liter_client,
     )
     assert renamed[0]["품목명"] == "N2 (liter, Bulk)"
+
+
+def test_history_print_uses_excel_page_setup():
+    from datetime import date
+
+    import price_increase_tab as pit
+
+    src = open("price_increase_tab.py", encoding="utf-8").read()
+    hist = src.split("def _render_pi_sent_history", 1)[1].split("\ndef ", 1)[0]
+    assert "_render_pi_history_excel_print" in hist
+    preview = {
+        "client": "테스트상사",
+        "title": "가스가격 조정의 건",
+        "doc_no": "신일(1)-2612-0007",
+        "send_date": date(2026, 12, 9),
+        "effective_s": "2027-01-01",
+        "letter_body": "\n\n".join(
+            pit._DEFAULT_LETTER_PARAS[c] for c in ("C16", "C18", "C19", "C21")
+        ),
+        "items": [
+            {"품목명": "N2 (liter, Bulk)", "기존단가": 225, "인상적용단가": 240, "비고": ""},
+            {"품목명": "O2 (LGC, 175L)", "기존단가": 38000, "인상적용단가": 44000, "비고": ""},
+        ],
+        "letter_kwargs": {},
+    }
+    html, height = pit._pi_letter_excel_print_html(preview, "테스트상사")
+    assert height > 400
+    assert "인쇄하기" in html
+    assert "@page" in html
+    assert "A4 portrait" in html
+    assert "배율 88%" in html
+    assert "N2 (liter, Bulk)" in html
+    assert "가스가격 조정의 건" in html
+    assert "신일(1)-2612-0007" in html
+    assert "귀사의 일익" in html
+    assert "무궁한 발전" not in html
+    assert "data:image" in html
+    assert "(주) 신 일 가 스" in html
+    assert "대표자" in html
