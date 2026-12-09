@@ -773,6 +773,7 @@ def test_hold_save_refreshes_hold_list():
     compose = src.split("def _render_pi_left_mail_compose", 1)[1].split("\ndef ", 1)[0]
     assert '"다시 임시저장" if editing_hold else "임시저장"' in compose
     left = src.split("def _render_pi_left_panel", 1)[1].split("\ndef ", 1)[0]
+    assert "_render_pi_history_excel_print" in left
     assert "show_print=True" in left
     letter = src.split("def _render_pi_live_letter_page", 1)[1].split("\ndef ", 1)[0]
     assert "인쇄하기" in letter

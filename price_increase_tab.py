@@ -8479,16 +8479,32 @@ def _render_pi_left_panel() -> None:
                     st.error(f"첨부 PDF 생성 실패: {st.session_state.get('pi_pdf_error')}")
         _render_pi_left_mail_compose(smtp_cfg=smtp_cfg)
     elif mode in ("pdf", "excel"):
-        _render_pi_live_letter_page(
-            client=client,
-            title=title or str(letter_kwargs.get("title") or ""),
-            doc_no=str(letter_kwargs.get("doc_no") or ""),
-            send_date=letter_kwargs.get("send_date") or date.today(),
-            effective_s=effective_s,
-            letter_body=letter_body,
-            items=items_now,
-            show_print=True,
-        )
+        try:
+            _render_pi_history_excel_print(
+                {
+                    "client": client,
+                    "title": title or str(letter_kwargs.get("title") or ""),
+                    "doc_no": str(letter_kwargs.get("doc_no") or ""),
+                    "send_date": letter_kwargs.get("send_date") or date.today(),
+                    "effective_s": effective_s,
+                    "letter_body": letter_body,
+                    "items": list(items_now or []),
+                    "letter_kwargs": letter_kwargs,
+                },
+                client=client,
+            )
+        except Exception as e:
+            st.warning(f"엑셀 미리보기 표시 실패: {e}")
+            _render_pi_live_letter_page(
+                client=client,
+                title=title or str(letter_kwargs.get("title") or ""),
+                doc_no=str(letter_kwargs.get("doc_no") or ""),
+                send_date=letter_kwargs.get("send_date") or date.today(),
+                effective_s=effective_s,
+                letter_body=letter_body,
+                items=items_now,
+                show_print=True,
+            )
     else:
         _render_pi_left_summary(
             client=client,
