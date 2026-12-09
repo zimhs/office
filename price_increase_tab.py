@@ -1998,7 +1998,8 @@ def _write_price_adjust_table(ws, items: list[dict], effective: str) -> None:
         bottom=Side(style="thin", color="64748B"),
     )
     header_fill = PatternFill("solid", fgColor="0F766E") if PatternFill else None
-    spans = {"제품명": (3, 7), "기존단가": (8, 12), "인상단가": (13, 17), "비고": (18, 27)}
+    # 보낸 공문 PDF와 같은 비율. 제품명 34% · 단가 각 20% · 비고 24%
+    spans = {"제품명": (3, 11), "기존단가": (12, 16), "인상단가": (17, 21), "비고": (22, 27)}
 
     header_row = 36
     for title, (c1, c2) in spans.items():
@@ -3361,6 +3362,35 @@ def _pi_write_print_body(ws, text: str, min_c: int, max_c: int) -> None:
         if idx < len(paras) - 1 and row <= 34:
             ws.row_dimensions[row].height = 8
             row += 1
+    # 본문 아래 빈 줄이 단가표를 하단으로 밀지 않게 접는다.
+    if row <= 34:
+        ws.row_dimensions[row].height = 8
+        for spare in range(row + 1, 35):
+            ws.row_dimensions[spare].height = 2
+
+
+def _pi_open_gap_above_footer(ws) -> None:
+    """시행일과 대표자 사이에 한 줄을 두어 단가표가 로고에 붙지 않게 한다."""
+    rep_row, _company_row = _pi_footer_rows(ws)
+    if not rep_row:
+        return
+    eff_row = None
+    for row in range(16, rep_row):
+        for col in range(3, 28):
+            value = ws.cell(row, col).value
+            if isinstance(value, str) and "시행 일자" in value:
+                eff_row = row
+                break
+        if eff_row:
+            break
+    if eff_row is None or eff_row >= rep_row:
+        return
+    if rep_row == eff_row + 1:
+        ws.insert_rows(rep_row, 1)
+        ws.row_dimensions[rep_row].height = 14
+        return
+    for row in range(eff_row + 1, rep_row):
+        ws.row_dimensions[row].height = 14
 
 
 def _pi_footer_rows(ws) -> tuple[int | None, int | None]:
@@ -3481,6 +3511,7 @@ def _pi_prepare_letter_print_sheet(ws, *, template_path: str, letter_body: str, 
                 ws["C9"].value = "문서번호 :"
         except Exception:
             pass
+    _pi_open_gap_above_footer(ws)
     _pi_move_footer_images(ws, template_path)
     _pi_restore_footer_merges(ws)
     _pi_extend_print_area(ws)
@@ -3700,21 +3731,25 @@ html, body {{ margin:0; padding:0; background:#F8FAFC; }}
 @media print {{
   html, body {{ background:#fff !important; height:auto !important; }}
   .no-print {{ display:none !important; }}
+  #pi-xl-fit {{ height:auto !important; overflow:visible !important; }}
   .sheet {{ transform:none !important; margin:0 auto !important; }}
 }}
 </style></head>
 <body>
-<div class="no-print">
-  <button type="button" id="pi-xl-print">인쇄하기</button>
-  <span class="hint">원본 엑셀 인쇄 설정입니다 (배율 {pct}%, 여백 동일). 브라우저 인쇄창에서 「용지에 맞춤」을 끄세요.</span>
-</div>
+<div id="pi-xl-fit">
 <div class="sheet" id="pi-xl">
 <table><colgroup>{colgroup}</colgroup><tbody>{''.join(rows_html)}</tbody></table>
 {''.join(images)}
 </div>
+</div>
+<div class="no-print">
+  <button type="button" id="pi-xl-print">인쇄하기</button>
+  <span class="hint">원본 엑셀 인쇄 설정입니다 (배율 {pct}%, 여백 동일). 브라우저 인쇄창에서 「용지에 맞춤」을 끄세요.</span>
+</div>
 <script>
 (function(){{
   var sheet = document.getElementById('pi-xl');
+  var fitBox = document.getElementById('pi-xl-fit');
   var btn = document.getElementById('pi-xl-print');
   function fit(){{
     if (!sheet) return;
@@ -3726,7 +3761,9 @@ html, body {{ margin:0; padding:0; background:#F8FAFC; }}
     if (hostW && w > hostW - 12) s = (hostW - 12) / w;
     sheet.style.transformOrigin = 'top center';
     sheet.style.transform = 'scale(' + s + ')';
-    var h = Math.ceil((sheet.offsetHeight || {sheet_h}) * s + 78);
+    var visual = Math.ceil((sheet.offsetHeight || {sheet_h}) * s);
+    if (fitBox) fitBox.style.height = visual + 'px';
+    var h = visual + 78;
     if (frame) {{
       frame.style.height = h + 'px';
       frame.setAttribute('height', String(h));

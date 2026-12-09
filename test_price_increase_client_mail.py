@@ -1661,6 +1661,9 @@ def test_history_print_uses_excel_page_setup():
     html, height = pit._pi_letter_excel_print_html(preview, "테스트상사")
     assert height > 400
     assert "인쇄하기" in html
+    assert html.find('id="pi-xl"') < html.find('id="pi-xl-print"')
+    assert 'colspan="9"' in html
+    assert 'colspan="6"' in html
     assert "@page" in html
     assert "A4 portrait" in html
     assert "배율 88%" in html
