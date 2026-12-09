@@ -428,7 +428,14 @@ def _source_freshness_key(path: str, *, kind: str, name: str) -> Tuple[int, int,
             gen = generation_from_file(path, kind=kind, name=name)
             if kind == "debt":
                 return (int(gen[0] or 0), 0, 0)
-            return (int(gen[0] or 0), int(gen[1] or 0), int(gen[2] or 0))
+            # 같은 달이면 출력 시각이 헤더 종료일(월말 31일)보다 우선.
+            stamp = int(gen[3] or 0) if len(gen) > 3 else 0
+            return (
+                int(gen[0] or 0),
+                stamp,
+                int(gen[1] or 0),
+                int(gen[2] or 0),
+            )
         except Exception:
             pass
     try:
