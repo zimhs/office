@@ -87,6 +87,39 @@ class GenerationParseTest(unittest.TestCase):
             with open(os.path.join(tmp, "sales", "202611.csv"), "rb") as f:
                 self.assertIn("877777770".encode(), f.read())
 
+    def test_later_print_replaces_month_end_header(self):
+        """조회기간이 31일이어도, 나중에 뽑은 9일 마감이 매출 잠금을 갱신한다."""
+        old = (
+            ",,,,,,,,,,,,,,일자 : 2026년 12월 1일 ~ 2026년 12월 31일,,,,,,,,,,,,\n"
+            "거래처,매출일,매출액\nA,12/04,199420544\n"
+            "2026-12-04 오후 3:32:39,,,,,,,,,,\n"
+        ).encode("utf-8-sig")
+        new = (
+            ",,,,,,,,,,,,,,일자 : 2026년 12월 1일 ~ 2026년 12월 9일,,,,,,,,,,,,\n"
+            "거래처,매출일,매출액\nA,12/09,444967682\n"
+            "2026-12-09 오후 1:08:22,,,,,,,,,,\n"
+        ).encode("utf-8-sig")
+        self.assertEqual(sales_generation_from_bytes("202612.csv", old)[1], 20261231)
+        self.assertEqual(sales_generation_from_bytes("202612.csv", old)[3], 20261204153239)
+        self.assertEqual(sales_generation_from_bytes("202612.csv", new)[1], 20261209)
+        self.assertEqual(sales_generation_from_bytes("202612.csv", new)[3], 20261209130822)
+        with tempfile.TemporaryDirectory() as tmp:
+            wrote, reason = write_bytes_if_newer(
+                tmp, "sales/202612.csv", old, kind="sales", name="202612.csv"
+            )
+            self.assertTrue(wrote, reason)
+            wrote2, reason2 = write_bytes_if_newer(
+                tmp, "sales/202612.csv", new, kind="sales", name="202612.csv"
+            )
+            self.assertTrue(wrote2, reason2)
+            with open(os.path.join(tmp, "sales", "202612.csv"), "rb") as f:
+                self.assertIn(b"444967682", f.read())
+            wrote3, reason3 = write_bytes_if_newer(
+                tmp, "sales/202612.csv", old, kind="sales", name="202612.csv"
+            )
+            self.assertFalse(wrote3)
+            self.assertEqual(reason3, "blocked_older")
+
     def test_later_day_is_newer(self):
         old = sales_generation_from_bytes("202609.csv", _sales(5))
         new = sales_generation_from_bytes("202609.csv", _sales(11))
@@ -290,6 +323,32 @@ class LocalUproadRespectsLockTest(unittest.TestCase):
                     sales_generation_from_bytes("202609.csv", f.read())[1],
                     20260904,
                 )
+
+    def test_later_print_uproad_replaces_month_end_cache(self):
+        old = (
+            ",,,,,,,,,,,,,,일자 : 2026년 12월 1일 ~ 2026년 12월 31일,,,,,,,,,,,,\n"
+            "거래처,매출일,매출액\nA,12/04,199420544\n"
+            "2026-12-04 오후 3:32:39,,,,,,,,,,\n"
+        ).encode("utf-8-sig")
+        new = (
+            ",,,,,,,,,,,,,,일자 : 2026년 12월 1일 ~ 2026년 12월 9일,,,,,,,,,,,,\n"
+            "거래처,매출일,매출액\nA,12/09,444967682\n"
+            "2026-12-09 오후 1:08:22,,,,,,,,,,\n"
+        ).encode("utf-8-sig")
+        with tempfile.TemporaryDirectory() as tmp:
+            cache = os.path.join(tmp, "cache")
+            os.makedirs(os.path.join(cache, "sales"), exist_ok=True)
+            write_bytes_if_newer(
+                cache, "sales/202612.csv", old, kind="sales", name="202612.csv"
+            )
+            src = os.path.join(tmp, "uproad")
+            os.makedirs(src)
+            with open(os.path.join(src, "202612.csv"), "wb") as f:
+                f.write(new)
+            res = sync_local_uproad_into_cache(cache, uproad_dir=src, include_worklog=False)
+            self.assertTrue(res.get("ok"), res)
+            with open(os.path.join(cache, "sales", "202612.csv"), "rb") as f:
+                self.assertIn(b"444967682", f.read())
 
     def test_newer_uproad_updates_cache(self):
         with tempfile.TemporaryDirectory() as tmp:

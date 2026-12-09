@@ -21,6 +21,9 @@ DEBT_REL = "debt.csv"
 
 _SALES_NAME_RE = re.compile(r"^(20\d{2})(\d{2})?(?:\.csv)?$", re.I)
 _SALES_YMD_RE = re.compile(r"(20\d{2})\s*년\s*(\d{1,2})\s*월\s*(\d{1,2})\s*일")
+_SALES_PRINT_RE = re.compile(
+    r"(20\d{2})-(\d{2})-(\d{2})\s+(오전|오후)\s+(\d{1,2}):(\d{2}):(\d{2})"
+)
 _SALES_SCAN_HEAD = 24576
 _SALES_SCAN_TAIL = 49152
 _SALES_MD_RE = re.compile(r"(?<!\d)(\d{1,2})/(\d{1,2})(?!\d)")
@@ -110,6 +113,41 @@ def _max_sales_end_ymd(text: str, period: int) -> int:
     return end_ymd
 
 
+def _sales_print_stamp(text: str) -> int:
+    """ERP 하단 출력 시각(YYYYMMDDHHMMSS). 없으면 0.
+
+    헤더의 「~ 12월 31일」은 조회 기간이라, 월중에 뽑은 파일도 31일로 잠긴다.
+    나중에 다시 뽑은 파일(종료일이 9일)이 그 잠금에 막히지 않게 출력 시각을 본다.
+    """
+    best = 0
+    for m in _SALES_PRINT_RE.finditer(text or ""):
+        try:
+            year, month, day = int(m.group(1)), int(m.group(2)), int(m.group(3))
+            hour, minute, sec = int(m.group(5)), int(m.group(6)), int(m.group(7))
+        except ValueError:
+            continue
+        ampm = m.group(4)
+        if ampm == "오전":
+            hour = 0 if hour == 12 else hour
+        elif hour < 12:
+            hour += 12
+        if not (1 <= month <= 12 and 1 <= day <= 31 and 0 <= hour <= 23):
+            continue
+        if not (0 <= minute <= 59 and 0 <= sec <= 59):
+            continue
+        stamp = (
+            year * 10_000_000_000
+            + month * 100_000_000
+            + day * 1_000_000
+            + hour * 10_000
+            + minute * 100
+            + sec
+        )
+        if stamp > best:
+            best = stamp
+    return best
+
+
 def sales_generation_from_bytes(name: str, raw: bytes) -> Gen:
     period = parse_sales_name_period(name)
     blob = raw or b""
@@ -122,7 +160,8 @@ def sales_generation_from_bytes(name: str, raw: bytes) -> Gen:
             + _decode_text(blob[-_SALES_SCAN_TAIL:])
         )
     end_ymd = _max_sales_end_ymd(text, period)
-    return (int(period or 0), int(end_ymd or 0), int(len(blob)))
+    printed = _sales_print_stamp(text)
+    return (int(period or 0), int(end_ymd or 0), int(len(blob)), int(printed or 0))
 
 
 def debt_generation_from_bytes(raw: bytes) -> Gen:
@@ -160,8 +199,11 @@ def debt_generation_from_bytes(raw: bytes) -> Gen:
 
 def _norm(gen: Optional[Gen]) -> Gen:
     if not gen:
-        return (0, 0, 0)
-    return (int(gen[0] or 0), int(gen[1] or 0), int(gen[2] or 0))
+        return (0, 0, 0, 0)
+    vals = [int(x or 0) for x in gen[:4]]
+    while len(vals) < 4:
+        vals.append(0)
+    return (vals[0], vals[1], vals[2], vals[3])
 
 
 def generation_at_least(
@@ -173,17 +215,22 @@ def generation_at_least(
     """incoming 이 잠금/현재보다 같거나 더 최신이면 True.
 
     파일 크기(g2)는 채권은 비교하지 않는다. 같은 달 재업로드는 잔액·행이 줄어도 최신이다.
-    매출은 헤더 종료일(g1)이 더 이전이면 예전이다. 같은 날짜인데 더 작으면 Drive 옛 파일로 본다.
+    매출은 둘 다 출력 시각(g3)이 있으면 그 시각이 더 늦을 때만 최신이다.
+    월말(31일)로 적힌 헤더가 나중에 뽑은 중간 마감(9일)을 막지 않게 한다.
+    출력 시각이 없으면 헤더 종료일(g1)이 더 이전이면 예전이다.
+    같은 날짜인데 더 작으면 Drive 옛 파일로 본다.
     날짜를 못 읽으면 같은 달로 보고, 그때도 더 작은 파일은 예전으로 본다.
     """
     inc = _norm(incoming)
     fl = _norm(floor)
-    if fl == (0, 0, 0):
+    if fl == (0, 0, 0, 0):
         return True
     if inc[0] != fl[0]:
         return inc[0] >= fl[0]
     if kind == "debt":
         return True
+    if inc[3] and fl[3] and inc[3] != fl[3]:
+        return inc[3] > fl[3]
     if fl[1] and inc[1] and inc[1] < fl[1]:
         return False
     if (not fl[1] or not inc[1] or inc[1] == fl[1]) and fl[2] and inc[2] and inc[2] < fl[2]:
@@ -200,12 +247,14 @@ def generation_strictly_newer(
     """부트 Drive 동기화용. 같은 달·같은 날짜는 로컬 잠금을 유지한다."""
     inc = _norm(incoming)
     fl = _norm(floor)
-    if fl == (0, 0, 0):
+    if fl == (0, 0, 0, 0):
         return True
     if inc[0] != fl[0]:
         return inc[0] > fl[0]
     if kind == "debt":
         return False
+    if inc[3] and fl[3] and inc[3] != fl[3]:
+        return inc[3] > fl[3]
     return bool(inc[1] and inc[1] > fl[1])
 
 
@@ -244,16 +293,18 @@ def save_lock(cache_dir: str, data: Dict[str, Any]) -> None:
 
 def _gen_from_lock_entry(entry: Any) -> Gen:
     if not isinstance(entry, dict):
-        return (0, 0, 0)
+        return (0, 0, 0, 0)
     return (
         int(entry.get("g0") or 0),
         int(entry.get("g1") or 0),
         int(entry.get("g2") or 0),
+        int(entry.get("g3") or 0),
     )
 
 
 def _entry_for(gen: Gen, sha: str) -> Dict[str, Any]:
-    return {"g0": gen[0], "g1": gen[1], "g2": gen[2], "sha256": sha}
+    g = _norm(gen)
+    return {"g0": g[0], "g1": g[1], "g2": g[2], "g3": g[3], "sha256": sha}
 
 
 def locked_debt_gen(cache_dir: str) -> Gen:
@@ -460,7 +511,7 @@ def seed_lock_from_cache(cache_dir: str) -> None:
         except OSError:
             names = []
         for name in names:
-            if name in locked_sales and _norm(_gen_from_lock_entry(locked_sales.get(name))) != (0, 0, 0):
+            if name in locked_sales and _norm(_gen_from_lock_entry(locked_sales.get(name))) != (0, 0, 0, 0):
                 continue
             path = os.path.join(sales_dir, name)
             try:
