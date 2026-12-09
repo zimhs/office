@@ -1415,7 +1415,11 @@ def test_sent_letter_preview_restores_from_mail_body():
         "attach_letter": None,
         "letter_kwargs": None,
     }
-    with patch.object(pit, "_pi_hist_price_items", return_value=[]):
+    with (
+        patch.object(pit, "_pi_hist_price_items", return_value=[]),
+        patch.object(pit, "_pi_hist_sibling_price_items", return_value=([], "")),
+        patch.object(pit, "_pi_hist_sales_price_items", return_value=[]),
+    ):
         preview = pit.sent_letter_preview_fields(rec)
     assert preview is not None
     assert preview["title"] == "가스가격 조정의 건"
@@ -1518,4 +1522,139 @@ def test_sent_letter_preview_keeps_stored_prices():
     assert preview.get("items_estimated") is False
     assert float(preview["items"][0]["기존단가"]) == 170.0
     assert float(preview["items"][0]["인상적용단가"]) == 200.0
+    assert "단가 조정 내용" in pit._pi_price_preview_html(preview["items"], "")
+
+
+def test_sent_letter_preview_loads_same_price_lines_from_mail_body():
+    import price_increase_tab as pit
+    from unittest.mock import patch
+
+    rec = {
+        "client": "대진에스에이",
+        "subject": "제품가격 조정의 건",
+        "date": "2026-11-20",
+        "body": (
+            "대진에스에이 귀중\n\n"
+            "시행일: 2026년 11월 01일 출고분부터\n\n"
+            "· N2 (kg, Bulk): 200원 ➠ 200원\n"
+            "· O2 (LGC, 175L): 78,000원 ➠ 78,000원\n"
+        ),
+        "letter_kwargs": None,
+    }
+    with (
+        patch.object(pit, "_pi_hist_price_items", return_value=[]),
+        patch.object(pit, "_pi_hist_sibling_price_items", return_value=([], "")),
+        patch.object(pit, "_pi_hist_sales_price_items", return_value=[]),
+    ):
+        preview = pit.sent_letter_preview_fields(rec)
+    assert preview is not None
+    assert preview.get("items_missing") is False
+    assert preview.get("items_source") == "body"
+    assert preview["items"][0]["품목명"] == "N2 (kg, Bulk)"
+    assert float(preview["items"][0]["인상적용단가"]) == 200.0
+    assert preview["items"][1]["품목명"] == "O2 (LGC, 175L)"
+    assert float(preview["items"][1]["기존단가"]) == 78000.0
+    assert preview.get("effective_s") == "2026-11-01"
+    assert "단가 조정 내용" in pit._pi_price_preview_html(
+        preview["items"], preview["effective_s"]
+    )
+
+
+def test_sent_letter_preview_loads_sibling_price_table():
+    import price_increase_tab as pit
+    from unittest.mock import patch
+
+    rec = {
+        "client": "대진에스에이",
+        "subject": "[신일가스] 가스가격 조정의 건",
+        "date": "2026-11-26",
+        "body": (
+            "1. 귀사의 일익 번창하심을 기원하며, 항상 폐사에 베풀어 주신 후의에 감사드립니다.\n\n"
+            "2. 당사는 안정적인 가스공급에 최선을 다해왔으나 수급 불안정이 이어지고 있습니다."
+        ),
+        "letter_kwargs": None,
+    }
+    sibling = (
+        [
+            {
+                "선택": True,
+                "품목명": "N2 (kg, Bulk)",
+                "기존단가": 200.0,
+                "인상적용단가": 200.0,
+            }
+        ],
+        "2026-11-01",
+    )
+    with (
+        patch.object(pit, "_pi_hist_price_items", return_value=[]),
+        patch.object(pit, "_pi_hist_sibling_price_items", return_value=sibling),
+        patch.object(
+            pit,
+            "_pi_hist_sales_price_items",
+            return_value=[{"품목명": "오면안됨", "기존단가": 1, "인상적용단가": 2}],
+        ),
+    ):
+        preview = pit.sent_letter_preview_fields(rec)
+    assert preview is not None
+    assert preview.get("items_source") == "sibling"
+    assert preview.get("items_estimated") is True
+    assert preview["items"][0]["품목명"] == "N2 (kg, Bulk)"
+    assert preview.get("effective_s") == "2026-11-01"
+    assert "단가 조정 내용" in pit._pi_price_preview_html(preview["items"], "")
+    assert float(preview["letter_kwargs"]["items"][0]["기존단가"]) == 200.0
+
+
+def test_hist_sibling_reads_same_price_lines():
+    import pandas as pd
+    import price_increase_tab as pit
+    from unittest.mock import patch
+
+    log = pd.DataFrame(
+        [
+            {
+                "client": "대진에스에이",
+                "body": (
+                    "시행일: 2026년 11월 01일 출고분부터\n"
+                    "· N2 (kg, Bulk): 200원 ➠ 200원\n"
+                    "· O2 (LGC, 175L): 78,000원 ➠ 78,000원\n"
+                ),
+                "letter_kwargs": None,
+            }
+        ]
+    )
+    with patch.object(pit, "load_sent_log", return_value=log):
+        items, effective = pit._pi_hist_sibling_price_items("대진에스에이")
+    assert [it["품목명"] for it in items] == ["N2 (kg, Bulk)", "O2 (LGC, 175L)"]
+    assert effective == "2026-11-01"
+
+
+def test_sent_letter_preview_loads_sales_price_table_when_log_has_none():
+    import price_increase_tab as pit
+    from unittest.mock import patch
+
+    rec = {
+        "client": "없는거래처",
+        "subject": "[신일가스] 가스가격 조정의 건",
+        "date": "2026-11-26",
+        "body": "1. 귀사의 일익 번창하심을 기원하며",
+        "letter_kwargs": None,
+    }
+    sales_items = [
+        {
+            "선택": True,
+            "품목명": "O2 (kg, Bulk)",
+            "기존단가": 180.0,
+            "인상적용단가": 180.0,
+        }
+    ]
+    with (
+        patch.object(pit, "_pi_hist_price_items", return_value=[]),
+        patch.object(pit, "_pi_hist_sibling_price_items", return_value=([], "")),
+        patch.object(pit, "_pi_hist_sales_price_items", return_value=sales_items),
+    ):
+        preview = pit.sent_letter_preview_fields(rec)
+    assert preview is not None
+    assert preview.get("items_source") == "sales"
+    assert preview.get("items_missing") is False
+    assert preview["items"][0]["품목명"] == "O2 (kg, Bulk)"
     assert "단가 조정 내용" in pit._pi_price_preview_html(preview["items"], "")
