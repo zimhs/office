@@ -1506,7 +1506,7 @@ def latest_unit_prices(sales_df: pd.DataFrame, client: str) -> pd.DataFrame:
     if sales_df is None or sales_df.empty or not client:
         return empty
     client = resolve_sales_client_name(client, sales_df) or client
-    token = str(st.session_state.get("pi_sales_cache_token") or "")
+    token = "liter-bulk-1|" + str(st.session_state.get("pi_sales_cache_token") or "")
     bucket = st.session_state.setdefault("_pi_unit_price_cache", {})
     if bucket.get("_token") != token:
         bucket.clear()
@@ -1563,6 +1563,14 @@ def _compute_latest_unit_prices(sales_df: pd.DataFrame, client: str) -> pd.DataF
     sub = sub.copy()
     sub["품목명"] = sub["품목명"].astype(str).str.strip()
     sub = sub[~sub["품목명"].str.contains(_NOISE_ITEM, na=False)]
+    # 공문 단가표만: 원본이 리터 벌크인 질소는 kg 이름 대신 liter로 올린다.
+    letter_names = sub["품목명"].copy()
+    if "_pi_bulk_unit" in sub.columns:
+        liter = sub["_pi_bulk_unit"].astype(str).str.strip().eq("liter") & letter_names.eq(
+            "N2 (kg, Bulk)"
+        )
+        letter_names = letter_names.where(~liter, "N2 (liter, Bulk)")
+    sub["_letter_item"] = letter_names
     sub["단가"] = pd.to_numeric(sub["단가"], errors="coerce").fillna(0)
     if "출고량" in sub.columns:
         sub["출고량"] = pd.to_numeric(sub["출고량"], errors="coerce").fillna(0)
@@ -1573,7 +1581,7 @@ def _compute_latest_unit_prices(sales_df: pd.DataFrame, client: str) -> pd.DataF
         sub["매출일_dt"] = pd.to_datetime(sub["매출일"], errors="coerce")
         date_col = "매출일_dt"
     rows = []
-    for item, g in sub.groupby("품목명", dropna=True):
+    for item, g in sub.groupby("_letter_item", dropna=True):
         g2 = g[g["단가"] > 0]
         if g2.empty:
             continue
@@ -3883,6 +3891,22 @@ def _render_pi_hold_mail(smtp_cfg: dict) -> None:
 
 def _items_key(client: str) -> str:
     return f"pi_items_{_norm_name(client) or 'none'}"
+
+
+def _pi_rename_liter_bulk_items(items: list[dict], price_df: pd.DataFrame) -> list[dict]:
+    """이미 열린 공문 표에서, 이 거래처 질소 벌크가 리터뿐이면 제품명을 리터로 고친다."""
+    if price_df is None or getattr(price_df, "empty", True) or "품목명" not in price_df.columns:
+        return list(items or [])
+    names = {str(x).strip() for x in price_df["품목명"].tolist()}
+    if "N2 (liter, Bulk)" not in names or "N2 (kg, Bulk)" in names:
+        return list(items or [])
+    out: list[dict] = []
+    for it in items or []:
+        row = dict(it)
+        if str(row.get("품목명") or "").strip() == "N2 (kg, Bulk)":
+            row["품목명"] = "N2 (liter, Bulk)"
+        out.append(row)
+    return out
 
 
 def _init_items_from_prices(client: str, price_df: pd.DataFrame, pct: float = 0.0) -> list[dict]:
@@ -8128,6 +8152,10 @@ def render_price_increase_tab(sales_df: pd.DataFrame, latest_update_str: str = "
                 )
             elif not restoring_hold:
                 # 기존 세션 품목에도 월평균 열 보강 · 에디터 한 번 갱신
+                renamed = _pi_rename_liter_bulk_items(st.session_state[items_key], price_df)
+                if renamed != list(st.session_state[items_key] or []):
+                    st.session_state[items_key] = renamed
+                    _bump_editor_widget(items_key)
                 st.session_state[items_key] = _enrich_items_monthly_avg(
                     st.session_state[items_key], price_df
                 )
