@@ -1664,6 +1664,8 @@ def test_history_print_uses_excel_page_setup():
     assert html.find('id="pi-xl"') < html.find('id="pi-xl-print"')
     assert 'colspan="9"' in html
     assert 'colspan="6"' in html
+    name_at = html.find("N2 (liter, Bulk)")
+    assert name_at > 0 and "text-align:center" in html[max(0, name_at - 500) : name_at]
     assert "@page" in html
     assert "A4 portrait" in html
     assert "배율 88%" in html

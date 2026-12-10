@@ -2038,10 +2038,7 @@ def _write_price_adjust_table(ws, items: list[dict], effective: str) -> None:
                 pass
             cell = ws.cell(r, c1, vals[title])
             cell.font = Font(name="맑은 고딕", size=10)
-            cell.alignment = Alignment(
-                horizontal="center" if title != "제품명" else "left",
-                vertical="center",
-            )
+            cell.alignment = Alignment(horizontal="center", vertical="center")
             for c in range(c1, c2 + 1):
                 try:
                     ws.cell(r, c).border = thin
@@ -3568,7 +3565,10 @@ def _pi_move_footer_images(ws, template_path: str) -> None:
             continue
         origin.row = max(0, rep_row - 1)
         if int(origin.col) >= 15:
-            origin.rowOff = 95250  # 도장은 대표자 이름 높이에 살짝 걸친다
+            # 도장 중심을 대표자 글자 중심에 맞춘다. 도장이 줄보다 커서 시작점은 글자 위다.
+            cy = int(getattr(getattr(anchor, "ext", None), "cy", 0) or 0)
+            stamp_pt = (cy / 12700.0) if cy else 69.0
+            origin.rowOff = int(round((rep_h - stamp_pt) / 2.0 * 12700))
         else:
             origin.rowOff = 0
 
@@ -5974,7 +5974,7 @@ def build_letter_pdf(
                 f"{float(it.get('인상적용단가') or 0):,.0f}",
                 str(it.get("비고") or ""),
             ]
-            aligns = ["L", "C", "C", "L"]
+            aligns = ["C", "C", "C", "L"]
             pdf.set_x(left)
             for i, v in enumerate(vals):
                 while v and pdf.get_string_width(v) > col_w[i] - 2:
@@ -7157,7 +7157,7 @@ def _pi_price_preview_html(items: list[dict], effective_s: str) -> str:
         new = float(it.get("인상적용단가") or 0)
         note = html_lib.escape(str(it.get("비고") or ""))
         rows_html += (
-            f"<tr><td style='padding:4px 6px;border:1px solid #94A3B8;'>{name}</td>"
+            f"<tr><td style='padding:4px 6px;border:1px solid #94A3B8;text-align:center;'>{name}</td>"
             f"<td style='padding:4px 6px;border:1px solid #94A3B8;text-align:center'>{old:,.0f}</td>"
             f"<td style='padding:4px 6px;border:1px solid #94A3B8;text-align:center'>{new:,.0f}</td>"
             f"<td style='padding:4px 6px;border:1px solid #94A3B8;'>{note}</td></tr>"
@@ -7168,7 +7168,7 @@ def _pi_price_preview_html(items: list[dict], effective_s: str) -> str:
         "<div style='font-weight:700;text-align:center;font-size:15px;'>단가 조정 내용</div>"
         "<table style='width:100%;border-collapse:collapse;margin-top:6px;font-size:13px;'>"
         "<thead><tr style='background:#0F766E;color:#fff;'>"
-        "<th style='padding:6px;border:1px solid #0F766E;'>제품명</th>"
+        "<th style='padding:6px;border:1px solid #0F766E;text-align:center;'>제품명</th>"
         "<th style='padding:6px;border:1px solid #0F766E;'>기존단가</th>"
         "<th style='padding:6px;border:1px solid #0F766E;'>인상단가</th>"
         "<th style='padding:6px;border:1px solid #0F766E;'>비고</th>"
@@ -7423,7 +7423,7 @@ def _render_letter_form_preview(
         new = float(it.get("인상적용단가") or 0)
         note = str(it.get("비고") or "")
         rows_html += (
-            f"<tr><td>{name}</td><td style='text-align:right'>{old:,.0f}</td>"
+            f"<tr><td style='text-align:center'>{name}</td><td style='text-align:right'>{old:,.0f}</td>"
             f"<td style='text-align:right'>{new:,.0f}</td><td>{note}</td></tr>"
         )
     if not rows_html:
@@ -7442,7 +7442,7 @@ def _render_letter_form_preview(
   <table style="width:100%;border-collapse:collapse;margin-top:8px;font-size:12px;">
     <thead>
       <tr style="background:#0F766E;color:#fff;">
-        <th style="padding:6px;border:1px solid #0F766E;">제품명</th>
+        <th style="padding:6px;border:1px solid #0F766E;text-align:center;">제품명</th>
         <th style="padding:6px;border:1px solid #0F766E;">기존단가</th>
         <th style="padding:6px;border:1px solid #0F766E;">인상단가</th>
         <th style="padding:6px;border:1px solid #0F766E;">비고</th>
