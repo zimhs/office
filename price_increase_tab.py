@@ -3361,8 +3361,9 @@ def _pi_write_print_body(ws, text: str, min_c: int, max_c: int) -> None:
     width_px = sum(
         _pi_excel_width_px(_pi_sheet_col_width(ws, col)) for col in range(min_c, max_c + 1)
     )
-    font_pt = 10.0  # 단가표 셀과 같은 크기
-    line_h = font_pt * 1.35
+    # 단가표도 10pt지만 칸 안에서 더 커 보인다. 본문은 12pt로 맞춘다.
+    font_pt = 12.0
+    line_h = font_pt * 1.25
     gap_h = _pi_mm_pt(_PI_SECTION_GAP)
     paras = [p.strip() for p in _pi_flow_letter_body(text).splitlines() if p.strip()]
     for row in range(16, 35):
@@ -3771,8 +3772,8 @@ def _pi_sheet_print_html(ws) -> tuple[str, int]:
                 vertical = "middle"
             wrap = bool(align.wrap_text) or "\n" in text
             white = "pre-wrap" if wrap else "nowrap"
-            # 본문 줄 높이(글자 10pt × 1.35)와 맞춘다. 단가표 칸은 한 줄이라 그대로 둔다.
-            line_css = "1.35" if wrap and not (align.horizontal == "center" and align.vertical in ("center", "middle")) else "1.15"
+            # 본문 줄 높이(12pt × 1.25)와 맞춘다. 단가표 칸은 한 줄이라 그대로 둔다.
+            line_css = "1.25" if wrap and not (align.horizontal == "center" and align.vertical in ("center", "middle")) else "1.15"
             c0 = col - min_c
             span_w = sum(col_px[c0 : c0 + span_c])
             span_attr = ""
