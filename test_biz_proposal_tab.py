@@ -715,6 +715,84 @@ def test_page15_aggregates_the_balance_and_keeps_the_table_format():
     shutil.rmtree(root)
 
 
+def _fake_plant_won(totals: dict[int, int]):
+    original = bp.plant_won
+
+    def fake(year: int, month: int):
+        zero = {m: 0.0 for m in range(1, 13)}
+        whole = {m: 0.0 for m in range(1, 13)}
+        whole[1] = float(totals.get(int(year), 0)) * 1_000_000
+        return {"아산": dict(zero), "화성": dict(zero), "전체": whole}
+
+    bp.plant_won = fake
+    return original
+
+
+def test_slide4_story_rates_follow_the_right_table():
+    original = _fake_plant_won({2023: 16526, 2024: 17506, 2025: 18121})
+    try:
+        rates = bp.slide4_story_rates(2026, 12, {"아산": 5695, "화성": 15764, "전체": 21461})
+    finally:
+        bp.plant_won = original
+    assert [row["plan_pct"] for row in rates] == [28, 23, 18]
+    assert [row["achieve_pct"] for row in rates] == [-17, -16, None]
+    kept = "- 26년 국내총생산(GDP) 성장률 1.9%"
+    assert bp.tune_story_line(kept, rates[2]) == kept
+    assert bp.tune_story_line("24년 전체목표 계획 26%", rates[0]) == "24년 전체목표 계획 28%"
+    assert bp.tune_story_line("25년  목표달성 -15% 감소", rates[1]) == "25년  목표달성 -16% 감소"
+    assert bp.tune_story_line("25년 전체목표 계획 23% ↑", {"plan_pct": -2, "achieve_pct": None}) == "25년 전체목표 계획 -2% ↓"
+
+
+def test_page4_story_links_the_table_and_keeps_added_lines():
+    import shutil
+
+    src = Path("biz_proposal_tab.py").read_text(encoding="utf-8")
+    assert "왼쪽 설명" in src
+    assert 'f"bppt_s4_add_{slot}_{year}"' in src or "항목 추가" in src
+    template = _template()
+    root = Path("/tmp/biz_proposal_page4_story")
+    if root.exists():
+        shutil.rmtree(root)
+    root.mkdir(parents=True)
+    dest = root / "26년 사업계획서.pptx"
+    shutil.copy(template, dest)
+    original = _fake_plant_won({2023: 16526, 2024: 17506, 2025: 18121})
+    story = [
+        ["24년 전체목표 계획 26%", "24년 목표달성 -17% 감소", "-LO2 신규 및 물량감소", "- 추가문구"],
+        ["25년 전체목표 계획 23% ↑", "25년  목표달성 -15% 감소", "- LN2 1,000톤 감소, LO2 200톤 증가"],
+        [
+            "26년 전체목표 계획 25년 대비  18% ↑",
+            "- 26년 국내총생산(GDP) 성장률 1.9%",
+            "- 반도체 , 디스플레이 긍정적인 전망",
+            "- 추가 전망",
+        ],
+    ]
+    try:
+        bp.save_page(
+            4,
+            2026,
+            12,
+            plan={"아산": 5695, "화성": 15764, "전체": 21461},
+            story_lines=story,
+            path=dest,
+            template=template,
+        )
+    finally:
+        bp.plant_won = original
+    with zipfile.ZipFile(template) as old, zipfile.ZipFile(dest) as new:
+        assert old.read("ppt/slides/slide1.xml") == new.read("ppt/slides/slide1.xml")
+        assert old.read("ppt/slides/slide3.xml") == new.read("ppt/slides/slide3.xml")
+        slide4 = new.read("ppt/slides/slide4.xml").decode("utf-8")
+    assert "28%" in slide4
+    assert "-16%" in slide4
+    assert "- 추가문구" in slide4
+    assert "- 추가 전망" in slide4
+    assert "1.9%" in slide4
+    assert "26%" not in slide4
+    assert "FF0000" in slide4
+    shutil.rmtree(root)
+
+
 def test_plan_months_match_the_template_sum():
     assert sum(bp.PLAN_ASAN) == 5695
     assert sum(bp.PLAN_HWA) == 15765
@@ -739,6 +817,8 @@ if __name__ == "__main__":
     test_page14_map_replaces_only_the_picture()
     test_page14_table_edits_keep_format_and_title_stays_one_line()
     test_page15_aggregates_the_balance_and_keeps_the_table_format()
+    test_slide4_story_rates_follow_the_right_table()
+    test_page4_story_links_the_table_and_keeps_added_lines()
     test_page1_year_comes_back_from_the_original_slide()
     test_only_the_open_page_is_reread()
     test_preview_deck_updates_a_copy_and_leaves_the_saved_file()

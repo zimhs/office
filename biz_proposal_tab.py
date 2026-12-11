@@ -1044,6 +1044,275 @@ def _slide4_numbers(year: int, month: int, plan: dict[str, int]) -> dict[str, st
     }
 
 
+def _growth_pct(current: int, base: int) -> int | None:
+    if int(current) <= 0 or int(base) <= 0:
+        return None
+    return int(round((int(current) - int(base)) / int(base) * 100))
+
+
+def slide4_story_rates(year: int, month: int, plan: dict[str, int]) -> list[dict]:
+    """24·25·26년 왼쪽 비율. 계획은 전년 실적 대비, 달성은 그 해 목표 대비."""
+    blocks = []
+    chosen = int(year)
+    for y in (chosen - 2, chosen - 1, chosen):
+        if y == chosen:
+            plan_total = int((plan or {}).get("전체") or 0)
+            actual = 0
+        else:
+            plan_total = _prior_total(y)
+            actual = annual_million(plant_won(y, month)["전체"], month)
+        prev_actual = annual_million(plant_won(y - 1, month)["전체"], month)
+        blocks.append(
+            {
+                "year": y,
+                "yy": y % 100,
+                "plan_pct": _growth_pct(plan_total, prev_actual),
+                "achieve_pct": None if y == chosen else _growth_pct(actual, plan_total),
+            }
+        )
+    return blocks
+
+
+_PCT_TOKEN = re.compile(r"-?\d+(?:\.\d+)?\s*%")
+_STORY_DEFAULTS = (
+    (
+        "{a}년 전체목표 계획 26%",
+        "{a}년 목표달성 -17% 감소",
+        "-LO2 신규 및 물량감소",
+    ),
+    (
+        "{b}년 전체목표 계획 23% ↑",
+        "{b}년  목표달성 -15% 감소",
+        "- LN2 1,000톤 감소, LO2 200톤 증가",
+    ),
+    (
+        "{c}년 전체목표 계획 {b}년 대비  18% ↑",
+        "- {c}년 국내총생산(GDP) 성장률 1.9%",
+        "- 반도체 , 디스플레이 긍정적인 전망",
+        "- 석유화학, 철강산업 다소 부진 예상",
+        "- 신규개발 , LCO2, LAR등 물량증대",
+    ),
+)
+
+
+def _story_defaults(year: int) -> list[list[str]]:
+    a, b, c = (int(year) - 2) % 100, (int(year) - 1) % 100, int(year) % 100
+    return [[line.format(a=a, b=b, c=c) for line in group] for group in _STORY_DEFAULTS]
+
+
+def _replace_first_pct(text: str, pct: int | None) -> str:
+    if pct is None:
+        return text
+    return _PCT_TOKEN.sub(f"{int(pct)}%", text, count=1)
+
+
+def _sync_inline_arrow(text: str, pct: int | None) -> str:
+    if pct is None:
+        return text
+    arrow = "↑" if int(pct) >= 0 else "↓"
+    return re.sub(r"(%\s*)([↑↓])", lambda match: match.group(1) + arrow, text, count=1)
+
+
+def _sync_direction_word(text: str, pct: int | None) -> str:
+    if pct is None:
+        return text
+    word = "감소" if int(pct) < 0 else "증가"
+
+    def repl(match: re.Match[str]) -> str:
+        return word + match.group(2)
+
+    return re.sub(r"(감소|증가)(\s*)$", repl, text, count=1)
+
+
+def tune_story_line(line: str, rate: dict) -> str:
+    """목표 줄의 비율만 표 숫자로 바꾼다. 업종·물량 문구는 그대로 둔다."""
+    text = str(line)
+    compact = _compact_title(text)
+    if "목표달성" in compact:
+        pct = rate.get("achieve_pct")
+        text = _replace_first_pct(text, pct)
+        text = _sync_inline_arrow(text, pct)
+        return _sync_direction_word(text, pct)
+    if "전체목표" in compact:
+        pct = rate.get("plan_pct")
+        text = _replace_first_pct(text, pct)
+        return _sync_inline_arrow(text, pct)
+    return text
+
+
+def _shape_text_lines(block: str) -> list[str]:
+    lines = []
+    for para in re.findall(r"<a:p\b.*?</a:p>", block, flags=re.S):
+        text = "".join(_para_texts(para)).strip()
+        if text:
+            lines.append(text)
+    return lines
+
+
+def _shape_y(block: str) -> int:
+    found = re.search(r'<a:off x="-?\d+" y="(-?\d+)"', block)
+    return int(found.group(1)) if found else 0
+
+
+def _story_year_key(block: str) -> int:
+    found = re.search(r"(\d{2})\s*년", "".join(_shape_text_lines(block)))
+    return int(found.group(1)) if found else 99
+
+
+def _is_story_narrative(lines: list[str]) -> bool:
+    blob = _compact_title("".join(lines))
+    return "전체목표" in blob and "년" in blob
+
+
+def _is_past_callout(lines: list[str]) -> bool:
+    blob = _compact_title("".join(lines))
+    return "목표계획" in blob and "달성" in blob and "전체목표" not in blob
+
+
+def _is_now_callout(lines: list[str]) -> bool:
+    blob = _compact_title("".join(lines))
+    return blob.startswith("전체목표") and "년" not in blob
+
+
+def _fill_styled_lines(block: str, lines: list[str]) -> str:
+    paras = list(re.finditer(r"<a:p\b.*?</a:p>", block, flags=re.S))
+    if not paras:
+        return block
+    content = [para.group(0) for para in paras if "".join(_para_texts(para.group(0))).strip()]
+    sample = content[-1] if content else paras[-1].group(0)
+    if not lines:
+        built = [_set_cell_text(sample, "")]
+    else:
+        built = [_set_cell_text(content[i] if i < len(content) else sample, line) for i, line in enumerate(lines)]
+    return block[: paras[0].start()] + "".join(built) + block[paras[-1].end() :]
+
+
+def _patch_para_pct(para: str, pct: int | None) -> str:
+    if pct is None:
+        return para
+    replaced = {"n": 0}
+
+    def repl(match: re.Match[str]) -> str:
+        raw = unescape(match.group(2))
+        if replaced["n"] or not re.fullmatch(r"\s*-?\d+(?:\.\d+)?\s*%\s*", raw):
+            return match.group(0)
+        replaced["n"] = 1
+        new = re.sub(r"-?\d+(?:\.\d+)?", str(int(pct)), raw, count=1)
+        return match.group(1) + escape(new) + match.group(3)
+
+    out = _AT.sub(repl, para)
+    if not replaced["n"]:
+        joined = _replace_first_pct("".join(_para_texts(para)), pct)
+        out = _set_cell_text(para, joined)
+    arrow = "↑" if int(pct) >= 0 else "↓"
+
+    def arrow_repl(match: re.Match[str]) -> str:
+        if unescape(match.group(2)).strip() in ("↑", "↓"):
+            return match.group(1) + arrow + match.group(3)
+        return match.group(0)
+
+    return _AT.sub(arrow_repl, out)
+
+
+def _patch_callout(block: str, plan_pct: int | None, achieve_pct: int | None) -> str:
+    paras = list(re.finditer(r"<a:p\b.*?</a:p>", block, flags=re.S))
+    content = [para for para in paras if "".join(_para_texts(para.group(0))).strip()]
+    updates: dict[int, str] = {}
+    if content:
+        updates[content[0].start()] = _patch_para_pct(content[0].group(0), plan_pct)
+    if len(content) > 1:
+        updates[content[1].start()] = _patch_para_pct(content[1].group(0), achieve_pct)
+    pieces = []
+    cursor = 0
+    for para in paras:
+        if para.start() in updates:
+            pieces.append(block[cursor : para.start()])
+            pieces.append(updates[para.start()])
+            cursor = para.end()
+    pieces.append(block[cursor:])
+    return "".join(pieces)
+
+
+def _story_groups(xml: str) -> list[list[str]] | None:
+    found = []
+    for shape in re.finditer(r"<p:sp\b.*?</p:sp>", xml, flags=re.S):
+        lines = _shape_text_lines(shape.group(0))
+        if _is_story_narrative(lines):
+            found.append((_story_year_key(shape.group(0)), lines))
+    if len(found) < 3:
+        return None
+    found.sort(key=lambda item: item[0])
+    return [lines for _year, lines in found[:3]]
+
+
+def read_slide4_story(year: int) -> list[list[str]]:
+    path = proposal_path(year)
+    if path is None or not path.is_file():
+        path = find_template()
+    xml = None
+    if path is not None and path.is_file():
+        try:
+            xml = zipfile.ZipFile(path).read("ppt/slides/slide4.xml").decode("utf-8")
+        except (OSError, KeyError, zipfile.BadZipFile):
+            xml = None
+    found = None if xml is None else _story_groups(xml)
+    if not found:
+        return _story_defaults(year)
+    blob = "\n".join(line for group in found for line in group)
+    if int(year) != 2026 and ("24년" in blob or "2024" in blob):
+        found = [[_shift_year_text(line, year) for line in group] for group in found]
+    return found
+
+
+def _apply_slide4_story(
+    xml: str,
+    year: int,
+    month: int,
+    plan: dict[str, int],
+    story_lines: list[list[str]] | None,
+) -> str:
+    rates = slide4_story_rates(year, month, plan)
+    matches = list(re.finditer(r"<p:sp\b.*?</p:sp>", xml, flags=re.S))
+    narrative = []
+    past = []
+    current = []
+    for match in matches:
+        lines = _shape_text_lines(match.group(0))
+        if _is_story_narrative(lines):
+            narrative.append(match)
+        elif _is_past_callout(lines):
+            past.append(match)
+        elif _is_now_callout(lines):
+            current.append(match)
+    narrative.sort(key=lambda match: _story_year_key(match.group(0)))
+    past.sort(key=lambda match: _shape_y(match.group(0)))
+    groups = list(story_lines) if story_lines is not None else [None, None, None]
+    replacements: dict[int, str] = {}
+    for index, match in enumerate(narrative[:3]):
+        rate = rates[index] if index < len(rates) else {}
+        supplied = groups[index] if index < len(groups) else None
+        if supplied is None:
+            lines = _shape_text_lines(match.group(0))
+        else:
+            lines = [str(line).strip() for line in supplied if str(line).strip()]
+        tuned = [tune_story_line(line, rate) for line in lines]
+        replacements[match.start()] = _fill_styled_lines(match.group(0), tuned)
+    for index, match in enumerate(past[:2]):
+        rate = rates[index] if index < len(rates) else {}
+        replacements[match.start()] = _patch_callout(match.group(0), rate.get("plan_pct"), rate.get("achieve_pct"))
+    if current and len(rates) > 2:
+        replacements[current[0].start()] = _patch_callout(current[0].group(0), rates[2].get("plan_pct"), None)
+    pieces = []
+    cursor = 0
+    for match in matches:
+        if match.start() in replacements:
+            pieces.append(xml[cursor : match.start()])
+            pieces.append(replacements[match.start()])
+            cursor = match.end()
+    pieces.append(xml[cursor:])
+    return "".join(pieces)
+
+
 def _chart1(year: int, month: int, plan: dict[str, int]) -> tuple[list[str], dict[str, list[int]]]:
     cats = [f"{year}(P)", str(year - 1), str(year - 2)]
     y1 = plant_won(year - 1, month)
@@ -2153,6 +2422,7 @@ def save_page(
     page11_groups: list[dict] | None = None,
     page14_groups: list[dict] | None = None,
     page15_groups: list[dict] | None = None,
+    story_lines: list[list[str]] | None = None,
     path: Path | None = None,
     template: Path | None = None,
 ) -> Path:
@@ -2191,6 +2461,7 @@ def save_page(
     if page == 4:
         numbers = _slide4_numbers(year, month, targets)
         xml = _map_text(xml, lambda text: numbers.get(text, text))
+        xml = _apply_slide4_story(xml, year, month, targets, story_lines)
     elif page == 5:
         xml = _update_tables(xml, [_slide5_cells(year, month, asan_row, hwa_row)])
     elif page == 6:
@@ -2684,6 +2955,7 @@ def _build_preview_deck(specs: list[dict], dest: Path) -> None:
             page11_groups=spec.get("page11"),
             page14_groups=spec.get("map") if int(spec.get("page") or 0) == 14 else None,
             page15_groups=(spec.get("map") or {}).get("rows") if int(spec.get("page") or 0) == 15 and isinstance(spec.get("map"), dict) else None,
+            story_lines=spec.get("story"),
             path=dest,
             template=base,
         )
@@ -2713,7 +2985,7 @@ def _render_pngs(pdf: Path) -> dict[int, bytes]:
     return images
 
 
-_PREVIEW_REV = 2
+_PREVIEW_REV = 3
 
 
 def _preview_token(specs: list[dict]) -> str:
@@ -2787,6 +3059,7 @@ def _refresh_one_page(spec: dict) -> None:
         page11_groups=spec.get("page11"),
         page14_groups=spec.get("map") if int(spec.get("page") or 0) == 14 else None,
         page15_groups=(spec.get("map") or {}).get("rows") if int(spec.get("page") or 0) == 15 and isinstance(spec.get("map"), dict) else None,
+        story_lines=spec.get("story"),
         path=deck,
         template=deck,
     )
@@ -2888,6 +3161,7 @@ def render_biz_proposal_tab(_sales_df: pd.DataFrame | None = None) -> None:
             focus_lines = None
             task_lines = None
             bulk_lines = None
+            story_lines = None
             page8_rows = None
             page10_groups = None
             page11_groups = None
@@ -2907,6 +3181,32 @@ def render_biz_proposal_tab(_sales_df: pd.DataFrame | None = None) -> None:
                         index=[f"{year}(P)", str(year - 1), str(year - 2)],
                     )
                 )
+                story_rates = slide4_story_rates(year, month, plan)
+                story_now = read_slide4_story(year)
+                st.markdown("**왼쪽 설명**")
+                st.caption("계획·달성 비율은 오른쪽 표의 목표와 실적으로 다시 맞춥니다. 문구는 고치고, 줄을 추가할 수 있습니다.")
+                story_lines = []
+                for index, rate in enumerate(story_rates):
+                    seeded = story_now[index] if index < len(story_now) else []
+                    tuned = [tune_story_line(line, rate) for line in seeded]
+                    slot = f"story{index}"
+                    store = f"bppt_s4_{slot}_{year}"
+                    if store in st.session_state:
+                        for item in st.session_state[store]:
+                            item["text"] = tune_story_line(item["text"], rate)
+                            item_key = f"bppt_s4_{slot}_{year}_{item['id']}"
+                            if item_key in st.session_state:
+                                st.session_state[item_key] = tune_story_line(st.session_state[item_key], rate)
+                    bits = []
+                    if rate["plan_pct"] is not None:
+                        bits.append(f"계획 {rate['plan_pct']}%")
+                    if rate["achieve_pct"] is not None:
+                        bits.append(f"달성 {rate['achieve_pct']}%")
+                    label = f"**{rate['yy']}년**"
+                    if bits:
+                        label += " · " + " · ".join(bits)
+                    st.markdown(label)
+                    story_lines.append(_edit_lines(year, slot, tuned, page=4))
             elif page == 5:
                 st.dataframe(_plant_frame(year - 2, month), hide_index=True, use_container_width=True)
                 st.dataframe(_plant_frame(year - 1, month), hide_index=True, use_container_width=True)
@@ -3018,6 +3318,7 @@ def render_biz_proposal_tab(_sales_df: pd.DataFrame | None = None) -> None:
                         focus_lines=focus_lines,
                         task_lines=task_lines,
                         bulk_lines=bulk_lines,
+                        story_lines=story_lines,
                         page8_rows=page8_rows,
                         page10_groups=page10_groups,
                         page11_groups=page11_groups,
@@ -3047,6 +3348,7 @@ def render_biz_proposal_tab(_sales_df: pd.DataFrame | None = None) -> None:
                 "focus": list(focus_lines) if page == 3 and focus_lines is not None else None,
                 "task": list(task_lines) if page == 3 and task_lines is not None else None,
                 "bulk": list(bulk_lines) if page == 7 and bulk_lines is not None else None,
+                "story": [list(group) for group in story_lines] if page == 4 and story_lines is not None else None,
                 "page8": list(page8_rows) if page == 8 and page8_rows is not None else None,
                 "page10": list(page10_groups) if page == 10 and page10_groups is not None else None,
                 "page11": list(page11_groups) if page == 11 and page11_groups is not None else None,
