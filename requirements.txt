@@ -2,6 +2,7 @@ streamlit[pdf]
 pandas
 numpy
 openpyxl
+xlrd
 altair
 matplotlib
 plotly
