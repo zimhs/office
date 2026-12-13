@@ -102,9 +102,37 @@ def test_sales_csv_uses_the_month_in_the_sheet(tmp_path: Path | None = None):
     shutil.rmtree(root)
 
 
+def test_address_xls_becomes_address_csv(tmp_path: Path | None = None):
+    root = tmp_path or Path("/tmp/gss_address_csv")
+    if root.exists():
+        import shutil
+
+        shutil.rmtree(root)
+    src = root / "주소.xls.csv"
+    src.parent.mkdir(parents=True, exist_ok=True)
+    src.write_text(
+        "거래처 현황,,\n"
+        "코드,사업체명,주소\n"
+        "00540,가스코아산(대창),경기도 시흥시 공단1대로 391\n",
+        encoding="utf-8-sig",
+    )
+    dest = root / "uproad" / "주소.csv"
+    result = gss.prepare_address_csv(dest=dest, source=src)
+    assert result["ok"]
+    assert result["name"] == "주소.csv"
+    text = dest.read_text(encoding="utf-8-sig")
+    assert "사업체명" in text
+    assert "가스코아산(대창)" in text
+    assert "경기도 시흥시 공단1대로 391" in text
+    import shutil
+
+    shutil.rmtree(root)
+
+
 if __name__ == "__main__":
     test_shift_sales_and_collection_then_drop_code_rows()
     test_sync_overwrites_debt_csv()
     test_work_file_name_does_not_mix_debt_and_sales()
     test_sales_csv_uses_the_month_in_the_sheet()
+    test_address_xls_becomes_address_csv()
     print("ok")

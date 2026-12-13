@@ -17169,10 +17169,14 @@ def _sidebar_slot_load_button(slot: str, src_name: str) -> None:
     cap, btn = st.sidebar.columns([2.3, 1])
     cap.caption(f"경로 `{src_name}`")
     if btn.button("불러오기", key=f"sb_slot_{slot}", help=f"uproad/{src_name} 자동 로드"):
-        if slot in ("debt", "sales"):
+        if slot in ("debt", "sales", "address"):
             import gss_debt_link as _gss
 
-            prepared = _gss.prepare_debt_csv() if slot == "debt" else _gss.prepare_sales_csv()
+            prepared = {
+                "debt": _gss.prepare_debt_csv,
+                "sales": _gss.prepare_sales_csv,
+                "address": _gss.prepare_address_csv,
+            }[slot]()
             if not prepared.get("ok"):
                 st.session_state["_sb_slot_msg"] = ("err", prepared.get("error") or "업무 파일을 읽지 못했습니다.")
                 st.rerun()

@@ -258,3 +258,23 @@ def prepare_sales_csv(dest_dir: Path | None = None, source: Path | None = None) 
     raw.to_csv(tmp, index=False, header=False, encoding="utf-8-sig")
     os.replace(tmp, target)
     return {"ok": True, "source": str(src), "dest": str(target), "name": name}
+
+
+def prepare_address_csv(dest: Path | None = None, source: Path | None = None) -> dict:
+    """업무의 주소.xls 를 주소.csv 로 바꿔 uproad에 둔다."""
+    src = source or find_work_file("주소")
+    if src is None or not src.is_file():
+        return {"ok": False, "error": "업무 폴더에 주소.xls 가 없습니다."}
+    try:
+        raw = read_gss_table(src)
+    except Exception as exc:
+        return {"ok": False, "source": str(src), "error": f"주소 엑셀을 읽지 못했습니다. {exc}"}
+    head = "\n".join(_text(value) for value in raw.iloc[:8].to_numpy().ravel())
+    if "주소" not in head or ("사업체명" not in head and "거래처" not in head):
+        return {"ok": False, "source": str(src), "error": "주소.xls 에서 사업체명·주소 칸을 찾지 못했습니다."}
+    target = dest or (uproad_dir() / "주소.csv")
+    target.parent.mkdir(parents=True, exist_ok=True)
+    tmp = target.with_suffix(target.suffix + ".tmp")
+    raw.to_csv(tmp, index=False, header=False, encoding="utf-8-sig")
+    os.replace(tmp, target)
+    return {"ok": True, "source": str(src), "dest": str(target), "name": "주소.csv"}
