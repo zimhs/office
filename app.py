@@ -17169,6 +17169,14 @@ def _sidebar_slot_load_button(slot: str, src_name: str) -> None:
     cap, btn = st.sidebar.columns([2.3, 1])
     cap.caption(f"경로 `{src_name}`")
     if btn.button("불러오기", key=f"sb_slot_{slot}", help=f"uproad/{src_name} 자동 로드"):
+        if slot in ("debt", "sales"):
+            import gss_debt_link as _gss
+
+            prepared = _gss.prepare_debt_csv() if slot == "debt" else _gss.prepare_sales_csv()
+            if not prepared.get("ok"):
+                st.session_state["_sb_slot_msg"] = ("err", prepared.get("error") or "업무 파일을 읽지 못했습니다.")
+                st.rerun()
+                return
         _sidebar_run_connected_load(slot)
 
 
@@ -17222,28 +17230,6 @@ industry_file_up = st.sidebar.file_uploader("🏢 거래처 업종 분류 (CSV)"
 _sidebar_slot_load_button("industry", "업체대분류.csv")
 if "_debt_uploader_nonce" not in st.session_state:
     st.session_state["_debt_uploader_nonce"] = 0
-if not _is_streamlit_cloud():
-    _gss_msg = st.session_state.pop("_gss_debt_msg", None)
-    if st.sidebar.button(
-        "GSS 연동",
-        key="gss_debt_link",
-        help="StarDesk를 열고, 업무 폴더의 최신 매출입집계로 채권.csv를 덮어씁니다.",
-    ):
-        import gss_debt_link as _gss
-
-        st.session_state["_gss_debt_msg"] = _gss.sync_latest_debt()
-        if st.session_state["_gss_debt_msg"].get("ok"):
-            _sidebar_run_connected_load("debt")
-        st.rerun()
-    if isinstance(_gss_msg, dict):
-        if _gss_msg.get("ok"):
-            st.sidebar.success(
-                f"채권.csv를 최신으로 덮어썼습니다. {_gss_msg.get('clients', 0)}곳"
-            )
-            if _gss_msg.get("source"):
-                st.sidebar.caption(str(_gss_msg.get("source")))
-        else:
-            st.sidebar.warning(_gss_msg.get("error") or "GSS 연동 실패")
 debt_file_up = st.sidebar.file_uploader(
     "채권 데이터 (채권.csv)",
     type=["csv"],

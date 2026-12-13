@@ -7,7 +7,6 @@ from __future__ import annotations
 
 import os
 import re
-import subprocess
 import unicodedata
 from pathlib import Path
 
@@ -166,15 +165,6 @@ def _export_files(folder: Path) -> list[Path]:
     return files
 
 
-def newest_export(folders: list[Path] | None = None) -> Path | None:
-    files: list[Path] = []
-    for folder in folders if folders is not None else work_folders():
-        files.extend(_export_files(folder))
-    if not files:
-        return None
-    return max(files, key=lambda path: path.stat().st_mtime)
-
-
 def debt_csv_path() -> Path:
     from drive_autoload import resolve_local_uproad_dir
 
@@ -191,42 +181,80 @@ def write_debt_csv(frame: pd.DataFrame, dest: Path) -> None:
     os.replace(tmp, dest)
 
 
-def open_stardesk() -> bool:
-    try:
-        subprocess.Popen(["open", "-a", "StarDesk"])
-    except OSError:
-        return False
-    return True
+def find_work_file(stem: str, folders: list[Path] | None = None) -> Path | None:
+    """업무 폴더에서 psal2600_1 처럼 이름이 같은 파일. 뒤에 시각이 붙은 것도 받는다."""
+    want = _nfc(stem)
+    matches: list[Path] = []
+    for folder in folders if folders is not None else work_folders():
+        for path in _export_files(folder):
+            name = _nfc(path.stem)
+            if name == want or name.startswith(want + " "):
+                matches.append(path)
+    if not matches:
+        return None
+    exact = [path for path in matches if _nfc(path.stem) == want]
+    pool = exact or matches
+    return max(pool, key=lambda path: path.stat().st_mtime)
 
 
-def sync_latest_debt(dest: Path | None = None, source: Path | None = None, launch: bool = True) -> dict:
-    """업무 폴더의 최신 엑셀로 채권.csv를 덮어쓰고 StarDesk를 연다."""
-    opened = open_stardesk() if launch else False
-    src = source or newest_export()
+def prepare_debt_csv(dest: Path | None = None, source: Path | None = None) -> dict:
+    """업무의 psal2600_1 을 정리해 채권.csv 를 덮어쓴다."""
+    src = source or find_work_file("psal2600_1")
     if src is None or not src.is_file():
-        return {
-            "ok": False,
-            "opened": opened,
-            "error": "업무 폴더에 엑셀이 없습니다. GSS에서 엑셀을 받은 뒤 다시 누르세요.",
-        }
+        return {"ok": False, "error": "업무 폴더에 psal2600_1 이 없습니다."}
     try:
         frame = clean_gss_debt_frame(read_gss_table(src))
     except Exception as exc:
-        return {"ok": False, "opened": opened, "source": str(src), "error": f"엑셀을 읽지 못했습니다. {exc}"}
+        return {"ok": False, "source": str(src), "error": f"채권 엑셀을 읽지 못했습니다. {exc}"}
     if frame.empty or "이월" not in set(frame["구분"]):
-        return {
-            "ok": False,
-            "opened": opened,
-            "source": str(src),
-            "error": "매출입집계 표가 아닙니다. 업무 폴더의 다른 파일을 확인하세요.",
-        }
+        return {"ok": False, "source": str(src), "error": "psal2600_1 에서 매출입집계 표를 찾지 못했습니다."}
     target = dest or debt_csv_path()
     write_debt_csv(frame, target)
     return {
         "ok": True,
-        "opened": opened,
         "source": str(src),
         "dest": str(target),
         "rows": int(len(frame)),
         "clients": int(frame["거래처"].nunique()),
     }
+
+
+_SALES_RANGE = re.compile(r"(20\d{2})\s*년\s*(\d{1,2})\s*월")
+
+
+def sales_csv_name(raw: pd.DataFrame) -> str:
+    blob = "\n".join(_text(value) for value in raw.iloc[:8].to_numpy().ravel())
+    found = _SALES_RANGE.search(blob)
+    if not found:
+        return ""
+    return f"{found.group(1)}{int(found.group(2)):02d}.csv"
+
+
+def uproad_dir() -> Path:
+    from drive_autoload import resolve_local_uproad_dir
+
+    root = resolve_local_uproad_dir()
+    if not root:
+        raise FileNotFoundError("uproad 폴더를 찾지 못했습니다.")
+    return Path(root)
+
+
+def prepare_sales_csv(dest_dir: Path | None = None, source: Path | None = None) -> dict:
+    """업무의 psal2100_11 을 그 달 매출 CSV로 바꿔 uproad에 둔다."""
+    src = source or find_work_file("psal2100_11")
+    if src is None or not src.is_file():
+        return {"ok": False, "error": "업무 폴더에 psal2100_11 이 없습니다."}
+    try:
+        raw = read_gss_table(src)
+    except Exception as exc:
+        return {"ok": False, "source": str(src), "error": f"매출 엑셀을 읽지 못했습니다. {exc}"}
+    name = sales_csv_name(raw)
+    if not name:
+        return {"ok": False, "source": str(src), "error": "매출 파일에서 년월을 찾지 못했습니다."}
+    folder = dest_dir or uproad_dir()
+    folder.mkdir(parents=True, exist_ok=True)
+    target = folder / name
+    tmp = target.with_suffix(target.suffix + ".tmp")
+    raw.to_csv(tmp, index=False, header=False, encoding="utf-8-sig")
+    os.replace(tmp, target)
+    return {"ok": True, "source": str(src), "dest": str(target), "name": name}

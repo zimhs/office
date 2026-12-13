@@ -52,7 +52,7 @@ def test_sync_overwrites_debt_csv(tmp_path: Path | None = None):
     src = work / "psal2600.xls"
     # xls 엔진 없이 csv로 같은 표를 준다.
     _raw_block().to_csv(src.with_suffix(".csv"), index=False, header=False, encoding="utf-8-sig")
-    result = gss.sync_latest_debt(dest=dest, source=src.with_suffix(".csv"), launch=False)
+    result = gss.prepare_debt_csv(dest=dest, source=src.with_suffix(".csv"))
     assert result["ok"]
     assert Path(result["dest"]) == dest
     text = dest.read_text(encoding="utf-8-sig")
@@ -64,7 +64,47 @@ def test_sync_overwrites_debt_csv(tmp_path: Path | None = None):
     shutil.rmtree(root)
 
 
+def test_work_file_name_does_not_mix_debt_and_sales():
+    root = Path("/tmp/gss_work_names")
+    if root.exists():
+        import shutil
+
+        shutil.rmtree(root)
+    work = root / "업무"
+    work.mkdir(parents=True)
+    (work / "psal2600_1.xls").write_bytes(b"a")
+    (work / "psal2600_1 오전.xls").write_bytes(b"bb")
+    (work / "psal2100_11.xls").write_bytes(b"c")
+    (work / "psal2100_1.xls").write_bytes(b"d")
+    assert gss.find_work_file("psal2600_1", [work]).name == "psal2600_1.xls"
+    assert gss.find_work_file("psal2100_11", [work]).name == "psal2100_11.xls"
+    import shutil
+
+    shutil.rmtree(root)
+
+
+def test_sales_csv_uses_the_month_in_the_sheet(tmp_path: Path | None = None):
+    root = tmp_path or Path("/tmp/gss_sales_csv")
+    if root.exists():
+        import shutil
+
+        shutil.rmtree(root)
+    src = root / "psal2100_11.csv"
+    src.parent.mkdir(parents=True, exist_ok=True)
+    src.write_text("거래처 매출내역\n일자 : 2026년 12월 1일 ~ 2026년 12월 14일\n", encoding="utf-8-sig")
+    dest = root / "out"
+    result = gss.prepare_sales_csv(dest_dir=dest, source=src)
+    assert result["ok"]
+    assert result["name"] == "202612.csv"
+    assert (dest / "202612.csv").is_file()
+    import shutil
+
+    shutil.rmtree(root)
+
+
 if __name__ == "__main__":
     test_shift_sales_and_collection_then_drop_code_rows()
     test_sync_overwrites_debt_csv()
+    test_work_file_name_does_not_mix_debt_and_sales()
+    test_sales_csv_uses_the_month_in_the_sheet()
     print("ok")
