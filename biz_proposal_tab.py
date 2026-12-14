@@ -7,9 +7,11 @@ from __future__ import annotations
 
 import io
 import json
+import os
 import re
 import shutil
 import subprocess
+import tempfile
 import unicodedata
 import zipfile
 from functools import lru_cache
@@ -2371,11 +2373,32 @@ def _edit_page15(year: int, groups: list[dict], info: dict) -> list[dict]:
 
 
 def _write_package(path: Path, source: Path, parts: dict[str, bytes]) -> None:
-    tmp = path.with_suffix(path.suffix + ".tmp")
-    with zipfile.ZipFile(source, "r") as zin, zipfile.ZipFile(tmp, "w") as zout:
-        for item in zin.infolist():
-            zout.writestr(item, parts.get(item.filename, zin.read(item.filename)))
-    tmp.replace(path)
+    """원본을 다 읽은 뒤 다른 임시 파일로 바꿔 넣는다.
+
+    미리보기는 같은 preview.pptx를 여러 번 고친다. 임시 이름을 고정하면
+    앞선 저장이 그 파일을 옮긴 뒤 다음 저장의 replace가 파일을 못 찾는다.
+    """
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with zipfile.ZipFile(source, "r") as zin:
+        payload = [
+            (item, parts.get(item.filename, zin.read(item.filename)))
+            for item in zin.infolist()
+        ]
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=path.parent)
+    os.close(fd)
+    tmp = Path(tmp_name)
+    try:
+        with zipfile.ZipFile(tmp, "w") as zout:
+            for item, data in payload:
+                zout.writestr(item, data)
+        try:
+            os.replace(tmp, path)
+        except FileNotFoundError:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            os.replace(tmp, path)
+    except Exception:
+        tmp.unlink(missing_ok=True)
+        raise
 
 
 def _keep_page14_title(xml: str) -> str:
