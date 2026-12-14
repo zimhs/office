@@ -335,11 +335,13 @@ def inject_custom_css():
             [data-testid="stSidebar"] label, [data-testid="stSidebar"] .stMarkdown {
                 color: #334155 !important;
             }
-            /* 주소·채권·매출·통합탱크재고 불러오기만 초록. 나머지 불러오기는 기본색. */
+            /* 주소·채권·매출·통합탱크재고·탱크·기화기 불러오기는 초록. 업종 대분류는 기본색. */
             [data-testid="stSidebar"] .st-key-sb_slot_address button,
             [data-testid="stSidebar"] .st-key-sb_slot_debt button,
             [data-testid="stSidebar"] .st-key-sb_slot_sales button,
-            [data-testid="stSidebar"] .st-key-sb_slot_integrated button {
+            [data-testid="stSidebar"] .st-key-sb_slot_integrated button,
+            [data-testid="stSidebar"] .st-key-sb_slot_tank button,
+            [data-testid="stSidebar"] .st-key-sb_slot_vaporizer button {
                 background-color: #047857 !important;
                 border-color: #047857 !important;
                 color: #ffffff !important;
@@ -347,7 +349,9 @@ def inject_custom_css():
             [data-testid="stSidebar"] .st-key-sb_slot_address button:hover,
             [data-testid="stSidebar"] .st-key-sb_slot_debt button:hover,
             [data-testid="stSidebar"] .st-key-sb_slot_sales button:hover,
-            [data-testid="stSidebar"] .st-key-sb_slot_integrated button:hover {
+            [data-testid="stSidebar"] .st-key-sb_slot_integrated button:hover,
+            [data-testid="stSidebar"] .st-key-sb_slot_tank button:hover,
+            [data-testid="stSidebar"] .st-key-sb_slot_vaporizer button:hover {
                 background-color: #065F46 !important;
                 border-color: #065F46 !important;
                 color: #ffffff !important;
@@ -355,7 +359,9 @@ def inject_custom_css():
             [data-testid="stSidebar"] .st-key-sb_slot_address button p,
             [data-testid="stSidebar"] .st-key-sb_slot_debt button p,
             [data-testid="stSidebar"] .st-key-sb_slot_sales button p,
-            [data-testid="stSidebar"] .st-key-sb_slot_integrated button p {
+            [data-testid="stSidebar"] .st-key-sb_slot_integrated button p,
+            [data-testid="stSidebar"] .st-key-sb_slot_tank button p,
+            [data-testid="stSidebar"] .st-key-sb_slot_vaporizer button p {
                 color: #ffffff !important;
             }
             /* 접힘/펼침 상태는 Streamlit(aria)만 따른다 — JS로 width/display 강제하지 않음.
