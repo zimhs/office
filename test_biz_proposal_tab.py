@@ -793,6 +793,24 @@ def test_page4_story_links_the_table_and_keeps_added_lines():
     shutil.rmtree(root)
 
 
+def test_write_package_replaces_the_same_preview_without_a_fixed_temp_name():
+    import shutil
+
+    template = _template()
+    root = Path("/tmp/biz_proposal_write_pkg")
+    if root.exists():
+        shutil.rmtree(root)
+    dest = root / ".bppt_preview" / "preview.pptx"
+    bp._write_package(dest, template, {})
+    assert dest.is_file()
+    assert not list(dest.parent.glob("preview.pptx.tmp"))
+    bp._write_package(dest, dest, {})
+    with zipfile.ZipFile(template) as old, zipfile.ZipFile(dest) as new:
+        assert old.namelist() == new.namelist()
+    assert not list(dest.parent.glob("*.tmp"))
+    shutil.rmtree(root)
+
+
 def test_plan_months_match_the_template_sum():
     assert sum(bp.PLAN_ASAN) == 5695
     assert sum(bp.PLAN_HWA) == 15765
@@ -800,6 +818,7 @@ def test_plan_months_match_the_template_sum():
 
 if __name__ == "__main__":
     test_sixteen_pages_each_have_a_save_button()
+    test_write_package_replaces_the_same_preview_without_a_fixed_temp_name()
     test_plan_months_match_the_template_sum()
     test_2025_plant_months_match_the_plan()
     test_2025_bulk_amounts_match_known_rows()
