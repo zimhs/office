@@ -13384,7 +13384,7 @@ def inject_sticky_tabs_script():
     - 로컬·Cloud·iPad 공통: 프록시 탭바 없이 Streamlit 네이티브 탭만 유지
     """
     _cloud_sticky_js = "true" if _is_streamlit_cloud() else "false"
-    _sticky_py_ver = 108
+    _sticky_py_ver = 110
     components.html(
         """
         <script>
@@ -13426,7 +13426,7 @@ def inject_sticky_tabs_script():
             var PY_STICKY_VER = __PY_STICKY_INJECT_VER__;
             var SPACER_ID = 'dashboard-sticky-spacer';
             var SHIELD_ID = 'dashboard-top-shield';
-            var STICKY_SCRIPT_VER_MAC = 52; /* v52: 스페이서 하한=고정바 실측, 본문 가림 보정 */
+            var STICKY_SCRIPT_VER_MAC = 54; /* v54: 접힘 폭은 CSS, 인라인 left가 고정바를 밀지 않음 */
             var STICKY_SCRIPT_VER_IPAD = 73; /* v73: 스페이서 하한=고정바 실측, 본문 가림 보정 */
             /* 배포 후에도 옛 parentWin 핸들러가 남지 않도록 Python inject ver로 Ready 무효화 */
             if (parentWin.__dashboardStickyPyVer !== PY_STICKY_VER) {
@@ -15432,9 +15432,11 @@ def inject_sticky_tabs_script():
                 filterBox.classList.add('dashboard-filter-sticky');
                 filterBox.style.setProperty('position', 'fixed', 'important');
                 filterBox.style.setProperty('top', topMac + 'px', 'important');
-                filterBox.style.setProperty('left', rectMac.left + 'px', 'important');
-                filterBox.style.setProperty('width', rectMac.width + 'px', 'important');
-                filterBox.style.setProperty('max-width', rectMac.width + 'px', 'important');
+                /* left/width 인라인은 사이드바를 접어도 남아서 고정바를 옆으로 민다.
+                   좌표는 CSS 변수만 쓰고, 접힘 폭은 aria=false 규칙이 덮는다. */
+                filterBox.style.removeProperty('left');
+                filterBox.style.removeProperty('width');
+                filterBox.style.removeProperty('max-width');
                 filterBox.style.setProperty('z-index', cloudMode ? '100' : '990', 'important');
                 filterBox.style.setProperty('overflow', 'visible', 'important');
                 /* 필터 fixed 슬롯만 접기(스페이서가 이 슬롯 안에 있으면 접지 않음) */
@@ -15462,7 +15464,25 @@ def inject_sticky_tabs_script():
                 parentWin.__dashboardTabsUnifiedOk = mountedOk;
                 markTabsPinned(mountedOk);
                 var filterH = Math.max(48, Math.round(filterBox.getBoundingClientRect().height) || 0);
-                publishBarGeometry(topMac, rectMac.left, rectMac.width, filterH);
+                var geoLeft = rectMac.left;
+                var geoWidth = rectMac.width;
+                try {
+                    if (!sidebarLooksOpen()) {
+                        var keepGeo = parentWin.__dashboardStickyOpenGeo;
+                        if (keepGeo && keepGeo.width > 80) {
+                            geoLeft = keepGeo.left;
+                            geoWidth = keepGeo.width;
+                        }
+                    }
+                } catch (eKeepOpen) {}
+                publishBarGeometry(topMac, geoLeft, geoWidth, filterH);
+                try {
+                    if (sidebarLooksOpen()) {
+                        parentWin.__dashboardStickyOpenGeo = {
+                            left: rectMac.left, width: rectMac.width
+                        };
+                    }
+                } catch (eSaveOpen) {}
                 syncTopShield(topMac, rectMac);
                 /* 로컬·Cloud 공통: 실측 스페이서 + 본문 틈 실측 제거 */
                 applySpacerForBar(filterBox, filterH, false);
@@ -15502,6 +15522,33 @@ def inject_sticky_tabs_script():
                 }
                 return false;
             }
+            function stickyBarGeoStale(fb) {
+                /* 접힘은 CSS가 전체 폭을 맡는다. 펼침일 때만 변수와 본문을 비교한다. */
+                if (!fb) return false;
+                try {
+                    if (!sidebarLooksOpen()) return false;
+                    var want = getMainRect();
+                    if (!want) return false;
+                    var rootStyle = parentWin.getComputedStyle(parentDoc.documentElement);
+                    var haveL = parseFloat(rootStyle.getPropertyValue('--dashboard-bar-left'));
+                    var haveW = parseFloat(rootStyle.getPropertyValue('--dashboard-bar-width'));
+                    if (!isFinite(haveL) || !isFinite(haveW)) return true;
+                    return Math.abs(haveL - want.left) > 8 || Math.abs(haveW - want.width) > 12;
+                } catch (eGeo) {
+                    return false;
+                }
+            }
+            function resyncStickyGeoLater(ms) {
+                parentWin.setTimeout(function () {
+                    try {
+                        var box = findFilterBox();
+                        if (!box || !stickyBarGeoStale(box)) return;
+                        parentWin.__dashboardStickyGeoFrozen = null;
+                        lastGeoKey = '';
+                        syncFixedBar();
+                    } catch (eLater) {}
+                }, ms || 80);
+            }
             function scheduleSync(ms) {
                 try {
                     cleanupOrphanStickyFilters();
@@ -15533,7 +15580,15 @@ def inject_sticky_tabs_script():
                         if (isTabMountHealthy(fb, all) && isElementFixed(fb)
                             && tl && fb.contains(tl) && !isFilterDropdownOpen()) {
                             var hNow = fb ? computeBarHeight(fb.offsetHeight || 0) : lastH;
-                            if (lastH > 0 && Math.abs(hNow - lastH) <= 3) {
+                            /* 높이가 같아도 사이드바 접힘·탭 이동 직후 left/width 가 남으면 다시 맞춘다 */
+                            var geoStale = stickyBarGeoStale(fb);
+                            if (geoStale) {
+                                try {
+                                    parentWin.__dashboardStickyGeoFrozen = null;
+                                    lastGeoKey = '';
+                                } catch (eClrGeo) {}
+                            }
+                            if (!geoStale && lastH > 0 && Math.abs(hNow - lastH) <= 3) {
                                 try { ensureCloudStickyTabsNative(fb); } catch (eCt) {}
                                 return;
                             }
@@ -15808,17 +15863,24 @@ def inject_sticky_tabs_script():
                         sideEl = !!(e.target && e.target.closest && (
                             e.target.closest('[data-testid="collapsedControl"]') ||
                             e.target.closest('[data-testid="stExpandSidebarButton"]') ||
+                            e.target.closest('[data-testid="stSidebarCollapseButton"]') ||
                             e.target.closest('[data-testid="stSidebarCollapsedControl"]') ||
                             e.target.closest('[data-testid="stSidebar"] button')
                         ));
                     } catch (eHit) {}
                     if (!tabEl && !sideEl) return;
-                    /* 탭만 옮길 때는 고정바가 이미 붙어 있으면 DOM을 다시 끼우지 않는다 */
+                    /* 탭만 옮길 때는 고정바가 이미 붙어 있으면 DOM을 다시 끼우지 않는다.
+                       좌표만 어긋난 경우는 아래 지연 재맞춤으로 고친다. */
                     if (tabEl && !sideEl) {
                         try {
                             var fbTab = findFilterBox();
                             var allTab = collectMainTabLists();
-                            if (isTabMountHealthy(fbTab, allTab) && fbTab && isElementFixed(fbTab)) return;
+                            if (isTabMountHealthy(fbTab, allTab) && fbTab && isElementFixed(fbTab)
+                                && !stickyBarGeoStale(fbTab)) {
+                                resyncStickyGeoLater(280);
+                                resyncStickyGeoLater(700);
+                                return;
+                            }
                         } catch (eTabOk) {}
                     }
                     try {
@@ -15826,6 +15888,8 @@ def inject_sticky_tabs_script():
                         lastGeoKey = '';
                     } catch (eClr) {}
                     scheduleSync(sideEl ? 80 : 40);
+                    resyncStickyGeoLater(sideEl ? 220 : 280);
+                    resyncStickyGeoLater(sideEl ? 500 : 700);
                     if (sideEl) {
                         scheduleSync(220);
                         scheduleSync(500);
@@ -15858,6 +15922,14 @@ def inject_sticky_tabs_script():
                     try { healthy = isTabMountHealthy(fb, all); } catch (eHt) {}
                     if (!healthy) {
                         try { fixDuplicateMainTabs(true); } catch (eMacHt) {}
+                        syncFixedBar();
+                        return;
+                    }
+                    if (fb && isElementFixed(fb) && stickyBarGeoStale(fb)) {
+                        try {
+                            parentWin.__dashboardStickyGeoFrozen = null;
+                            lastGeoKey = '';
+                        } catch (eClrI) {}
                         syncFixedBar();
                         return;
                     }
