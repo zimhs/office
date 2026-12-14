@@ -335,6 +335,26 @@ def inject_custom_css():
             [data-testid="stSidebar"] label, [data-testid="stSidebar"] .stMarkdown {
                 color: #334155 !important;
             }
+            /* 업무 파일이 반영되는 불러오기(주소·채권·매출)만 초록. 나머지 불러오기는 기본색. */
+            [data-testid="stSidebar"] .st-key-sb_slot_address button,
+            [data-testid="stSidebar"] .st-key-sb_slot_debt button,
+            [data-testid="stSidebar"] .st-key-sb_slot_sales button {
+                background-color: #047857 !important;
+                border-color: #047857 !important;
+                color: #ffffff !important;
+            }
+            [data-testid="stSidebar"] .st-key-sb_slot_address button:hover,
+            [data-testid="stSidebar"] .st-key-sb_slot_debt button:hover,
+            [data-testid="stSidebar"] .st-key-sb_slot_sales button:hover {
+                background-color: #065F46 !important;
+                border-color: #065F46 !important;
+                color: #ffffff !important;
+            }
+            [data-testid="stSidebar"] .st-key-sb_slot_address button p,
+            [data-testid="stSidebar"] .st-key-sb_slot_debt button p,
+            [data-testid="stSidebar"] .st-key-sb_slot_sales button p {
+                color: #ffffff !important;
+            }
             /* 접힘/펼침 상태는 Streamlit(aria)만 따른다 — JS로 width/display 강제하지 않음.
                aria=false 일 때만 CSS로 잔여 폭·고정바 left를 보정(분기사업분석 안정 + 갭 보완). */
             html:not(.dashboard-touch-mode) [data-testid="stSidebar"][aria-expanded="false"],
