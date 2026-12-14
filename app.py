@@ -17264,16 +17264,26 @@ def _sidebar_slot_load_button(slot: str, src_name: str) -> None:
     cap, btn = st.sidebar.columns([2.3, 1])
     cap.caption(f"경로 `{src_name}`")
     if btn.button("불러오기", key=f"sb_slot_{slot}", help=f"uproad/{src_name} 자동 로드"):
-        if slot in ("debt", "sales", "address"):
-            import gss_debt_link as _gss
+        if slot in ("debt", "sales", "address", "tank", "vaporizer"):
+            if slot in ("tank", "vaporizer"):
+                import equip_shot as _shot
 
-            prepared = {
-                "debt": _gss.prepare_debt_csv,
-                "sales": _gss.prepare_sales_csv,
-                "address": _gss.prepare_address_csv,
-            }[slot]()
+                prepared = {
+                    "tank": _shot.prepare_tank_csv,
+                    "vaporizer": _shot.prepare_vaporizer_csv,
+                }[slot]()
+                fail = "바탕화면 스크린샷을 읽지 못했습니다."
+            else:
+                import gss_debt_link as _gss
+
+                prepared = {
+                    "debt": _gss.prepare_debt_csv,
+                    "sales": _gss.prepare_sales_csv,
+                    "address": _gss.prepare_address_csv,
+                }[slot]()
+                fail = "업무 파일을 읽지 못했습니다."
             if not prepared.get("ok"):
-                st.session_state["_sb_slot_msg"] = ("err", prepared.get("error") or "업무 파일을 읽지 못했습니다.")
+                st.session_state["_sb_slot_msg"] = ("err", prepared.get("error") or fail)
                 st.rerun()
                 return
         _sidebar_run_connected_load(slot)
