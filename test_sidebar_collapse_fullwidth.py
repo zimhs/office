@@ -13,8 +13,10 @@ class SidebarCollapseFullwidthTest(unittest.TestCase):
             cls.src = f.read()
 
     def test_streamlit_default_collapse_restored(self):
-        self.assertIn("STICKY_SCRIPT_VER_MAC = 52", self.src)
-        self.assertIn("_sticky_py_ver = 108", self.src)
+        self.assertIn("STICKY_SCRIPT_VER_MAC = 54", self.src)
+        self.assertIn("_sticky_py_ver = 110", self.src)
+        self.assertIn("function stickyBarGeoStale", self.src)
+        self.assertIn("function resyncStickyGeoLater", self.src)
         self.assertIn("분기사업분석 안정 시점", self.src)
         # 진동 원인이던 JS 강제 접힘 제거
         self.assertNotIn("function forceLocalSidebarLayout", self.src)
