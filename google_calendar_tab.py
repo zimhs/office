@@ -2926,6 +2926,15 @@ def _gc_mac_write_note_due(reminder_id: str, notes: str, due: str) -> None:
         _MAC_WRITE_ERR = _gc_mac_err_text(exc)
 
 
+def _gc_mac_write_done(reminder_id: str, done: bool) -> None:
+    """화면은 먼저 완료로 바꾸고, Reminders 반영은 뒤에서 한다."""
+    global _MAC_WRITE_ERR
+    try:
+        set_mac_reminder_done(reminder_id, done)
+    except Exception as exc:
+        _MAC_WRITE_ERR = _gc_mac_err_text(exc)
+
+
 def _gc_mac_write_edit(reminder_id: str, title: str, notes: str, due: str) -> None:
     global _MAC_WRITE_ERR
     try:
@@ -5331,11 +5340,9 @@ def _gc_take_mac_actions() -> None:
             for t in rows
         ):
             st.session_state["_gc_cal_refresh"] = True
-        try:
-            set_mac_reminder_done(tid, True)
-            _gc_mac_patch(lid, tid, status="completed")
-        except Exception as exc:
-            st.session_state["_gc_mac_warn"] = _gc_mac_err_text(exc)
+        _gc_mac_patch(lid, tid, status="completed")
+        if tid and not tid.startswith("pending-"):
+            _MAC_BG.submit(_gc_mac_write_done, tid, True)
     pending_del = st.session_state.pop("_gc_mac_pending_del", None)
     if pending_del and lid:
         tid = str(pending_del)
@@ -5363,11 +5370,9 @@ def _gc_take_mac_actions() -> None:
             for t in rows
         ):
             st.session_state["_gc_cal_refresh"] = True
-        try:
-            set_mac_reminder_done(tid, False)
-            _gc_mac_patch(lid, tid, status="needsAction")
-        except Exception as exc:
-            st.session_state["_gc_mac_warn"] = _gc_mac_err_text(exc)
+        _gc_mac_patch(lid, tid, status="needsAction")
+        if tid and not tid.startswith("pending-"):
+            _MAC_BG.submit(_gc_mac_write_done, tid, False)
     new_list = st.session_state.pop("_gc_mac_pending_list_new", None)
     if isinstance(new_list, str) and new_list.strip():
         try:

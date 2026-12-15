@@ -931,6 +931,43 @@ class GoogleCalendarGmailSyncTest(unittest.TestCase):
             rows = gc._gc_cached_tlists()
         self.assertEqual([row["id"] for row in rows], ["g1"])
 
+    def test_mac_complete_does_not_wait_on_reminders(self):
+        gc._MAC_LIVE.clear()
+        gc._MAC_GEN.clear()
+        gc._MAC_FUTS.clear()
+        state = {
+            "_gc_mac_lid": "macrem:list",
+            "_gc_mac_pending_done": "r1",
+            "_gc_api": {
+                "tk:macrem:list": [
+                    {
+                        "id": "r1",
+                        "title": "정수기 필터교체",
+                        "notes": "",
+                        "status": "needsAction",
+                        "due": "2027-10-24",
+                        "position": "",
+                        "local_only": False,
+                    }
+                ]
+            },
+        }
+        with patch.object(gc.st, "session_state", state), patch.object(
+            gc, "set_mac_reminder_done"
+        ) as done, patch.object(gc._MAC_BG, "submit") as submit, patch.object(
+            gc, "_gc_mac_disk_store_items"
+        ):
+            gc._gc_take_mac_actions()
+        done.assert_not_called()
+        submit.assert_called_once()
+        self.assertEqual(submit.call_args.args[0], gc._gc_mac_write_done)
+        self.assertEqual(submit.call_args.args[1:], ("r1", True))
+        rows = state["_gc_api"]["tk:macrem:list"]
+        self.assertEqual(rows[0]["status"], "completed")
+        self.assertTrue(state.get("_gc_cal_refresh"))
+        gc._MAC_LIVE.clear()
+        gc._MAC_GEN.clear()
+
     def test_mac_note_save_skips_calendar_when_date_same(self):
         gc._MAC_LIVE.clear()
         gc._MAC_GEN.clear()
