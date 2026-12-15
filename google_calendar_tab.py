@@ -1485,6 +1485,13 @@ def delete_tasklist(list_id: str) -> None:
     )
 
 
+def delete_task(list_id: str, task_id: str) -> None:
+    api_json(
+        "DELETE",
+        f"{_TASK_API}/lists/{urllib.parse.quote(list_id, safe='')}/tasks/{urllib.parse.quote(task_id, safe='')}",
+    )
+
+
 def patch_task(list_id: str, task_id: str, fields: dict) -> dict:
     return api_json(
         "PATCH",
@@ -2502,6 +2509,15 @@ on run argv
 end run
 """
 
+_MAC_DEL_ITEM_SCRIPT = """
+on run argv
+  set rid to item 1 of argv
+  tell application "Reminders"
+    delete (first reminder whose id is rid)
+  end tell
+end run
+"""
+
 _MAC_NOTE_SCRIPT = """
 on run argv
   set rid to item 1 of argv
@@ -2794,6 +2810,10 @@ def set_mac_reminder_done(reminder_id: str, done: bool) -> None:
     _osascript(_MAC_DONE_SCRIPT, [str(reminder_id or ""), "1" if done else "0"], timeout=20)
 
 
+def delete_mac_reminder(reminder_id: str) -> None:
+    _osascript(_MAC_DEL_ITEM_SCRIPT, [str(reminder_id or "")], timeout=20)
+
+
 def set_mac_reminder_note(reminder_id: str, notes: str) -> None:
     _osascript(_MAC_NOTE_SCRIPT, [str(reminder_id or ""), str(notes or "")], timeout=20)
 
@@ -2884,6 +2904,15 @@ def _gc_mac_swap_id(list_id: str, temp_id: str, real_id: str) -> None:
             task["local_only"] = False
         rows.append(task)
     _gc_mac_commit_rows(list_id, rows)
+
+
+def _gc_mac_write_delete(reminder_id: str) -> None:
+    """화면에서 뺀 미리 알림을 Reminders에서도 지운다."""
+    global _MAC_WRITE_ERR
+    try:
+        delete_mac_reminder(reminder_id)
+    except Exception as exc:
+        _MAC_WRITE_ERR = _gc_mac_err_text(exc)
 
 
 def _gc_mac_write_add(
@@ -5123,6 +5152,15 @@ div[class*="st-key-gc_head_acts"] button {
         _render_add_event_pop(cals)
 
 
+def _gc_mac_drop(list_id: str, task_id: str) -> None:
+    rows = [
+        item
+        for item in (_gc_api_box().get(f"tk:{list_id}") or [])
+        if str(item.get("id") or "") != str(task_id)
+    ]
+    _gc_mac_remember(list_id, rows)
+
+
 def _gc_mac_patch(list_id: str, task_id: str, **fields: Any) -> None:
     rows = []
     for item in _gc_api_box().get(f"tk:{list_id}") or []:
@@ -5216,6 +5254,22 @@ def _gc_take_mac_actions() -> None:
             _gc_mac_patch(lid, tid, status="completed")
         except Exception as exc:
             st.session_state["_gc_mac_warn"] = _gc_mac_err_text(exc)
+    pending_del = st.session_state.pop("_gc_mac_pending_del", None)
+    if pending_del and lid:
+        tid = str(pending_del)
+        rows = _gc_api_box().get(f"tk:{lid}") or []
+        if any(
+            isinstance(t, dict)
+            and str(t.get("id") or "") == tid
+            and _gc_task_due_day(t.get("due"))
+            for t in rows
+        ):
+            st.session_state["_gc_cal_refresh"] = True
+        if str(st.session_state.get("_gc_mac_note_edit") or "") == tid:
+            st.session_state["_gc_mac_note_edit"] = ""
+        _gc_mac_drop(lid, tid)
+        if tid and not tid.startswith("pending-"):
+            _MAC_BG.submit(_gc_mac_write_delete, tid)
     pending_restore = st.session_state.pop("_gc_mac_pending_restore", None)
     if pending_restore and lid:
         tid = str(pending_restore)
@@ -5451,7 +5505,7 @@ def _gc_render_mac_task(task: dict, edit_id: str, *, done: bool) -> None:
     due = str(task.get("due") or "")[:10]
     label = title if not due else f"{title}  · {due}"
     note = str(task.get("notes") or "").strip()
-    row = st.columns([8.2, 1.15], gap="small", vertical_alignment="top")
+    row = st.columns([6.2, 1.35, 1.35], gap="small", vertical_alignment="top")
     open_this = edit_id == tid
     with row[0]:
         if done:
@@ -5530,6 +5584,12 @@ def _gc_render_mac_task(task: dict, edit_id: str, *, done: bool) -> None:
                 st.session_state["_gc_mac_note_edit"] = ""
             else:
                 st.session_state["_gc_mac_note_edit"] = tid
+            _gc_rerun_task()
+    with row[2]:
+        if done:
+            return
+        if st.button("삭제", key=f"gc_mr_nd_{tw}", type="tertiary", width="content"):
+            st.session_state["_gc_mac_pending_del"] = tid
             _gc_rerun_task()
 
 
@@ -5644,6 +5704,36 @@ def _gc_task_panel() -> None:
                         st.warning(f"구글 완료 반영 실패: {e}")
             left.append(t)
         save_local_tasks(lid, left)
+    pending_del = st.session_state.pop("_gc_pending_del", None)
+    if pending_del and lid:
+        nid = str(pending_del)
+        local = load_local_tasks(lid)
+        cached = _gc_api_box().get(f"tk:{lid}")
+        source = local
+        if isinstance(cached, list) and any(
+            isinstance(t, dict) and str(t.get("id") or "") == nid for t in cached
+        ):
+            source = [t for t in cached if isinstance(t, dict)]
+        left = []
+        removed = False
+        for t in source:
+            if str(t.get("id")) != nid:
+                left.append(t)
+                continue
+            if _gc_task_due_day(t.get("due")):
+                st.session_state["_gc_cal_refresh"] = True
+            if not t.get("local_only") and nid and not nid.startswith("local-"):
+                try:
+                    delete_task(lid, nid)
+                except Exception as e:
+                    st.warning(f"구글 할 일 삭제 실패: {e}")
+                    left.append(t)
+                    continue
+            removed = True
+        if removed or len(left) != len(source):
+            save_local_tasks(lid, left)
+        if str(st.session_state.get("_gc_note_edit") or "") == nid:
+            st.session_state["_gc_note_edit"] = ""
     pending_restore = st.session_state.pop("_gc_pending_restore", None)
     if pending_restore and lid and _is_mac_rem_list(lid):
         try:
@@ -5678,8 +5768,6 @@ def _gc_task_panel() -> None:
     st.markdown(
         """
 <style>
-div[class*="st-key-gc_ne_"] button,
-div[class*="st-key-gc_mr_ne_"] button,
 div[class*="st-key-gc_mr_tr_"] button,
 div[class*="st-key-gc_mr_add"] button,
 div[class*="st-key-gc_add_task"] button,
@@ -5700,6 +5788,25 @@ div[class*="st-key-gc_mr_due_"] button {
   line-height: 1.2 !important;
   white-space: nowrap !important;
   border-radius: 6px !important;
+}
+div[class*="st-key-gc_ne_"] button,
+div[class*="st-key-gc_nd_"] button,
+div[class*="st-key-gc_mr_ne_"] button,
+div[class*="st-key-gc_mr_nd_"] button {
+  min-height: 1.7rem !important;
+  height: auto !important;
+  padding: 0 0.1rem !important;
+  white-space: nowrap !important;
+}
+[data-testid="stTabs"] [role="tabpanel"]:not([hidden]) div[class*="st-key-gc_ne_"] button p,
+[data-testid="stTabs"] [role="tabpanel"]:not([hidden]) div[class*="st-key-gc_nd_"] button p,
+[data-testid="stTabs"] [role="tabpanel"]:not([hidden]) div[class*="st-key-gc_mr_ne_"] button p,
+[data-testid="stTabs"] [role="tabpanel"]:not([hidden]) div[class*="st-key-gc_mr_nd_"] button p {
+  font-family: "Source Sans", sans-serif !important;
+  font-size: 13.5px !important;
+  font-weight: 650 !important;
+  line-height: 1.4 !important;
+  color: rgb(15, 23, 42) !important;
 }
 div[class*="st-key-gc_add_task_card"] [data-testid="stTextArea"] textarea,
 div[class*="st-key-gc_mr_add_card"] [data-testid="stTextArea"] textarea {
@@ -5780,7 +5887,7 @@ div[class*="st-key-gc_mr_td_"] [data-testid="stWidgetLabel"] p {
         due = str((t.get("due") or ""))[:10]
         label = title if not due else f"{title}  · {due}"
         note = str(t.get("notes") or "").strip()
-        row = st.columns([8.2, 1.15], gap="small", vertical_alignment="top")
+        row = st.columns([6.2, 1.35, 1.35], gap="small", vertical_alignment="top")
         open_this = edit_id == tid
         with row[0]:
             st.checkbox(
@@ -5840,6 +5947,10 @@ div[class*="st-key-gc_mr_td_"] [data-testid="stWidgetLabel"] p {
                     st.session_state["_gc_note_edit"] = ""
                 else:
                     st.session_state["_gc_note_edit"] = tid
+                _gc_rerun_task()
+        with row[2]:
+            if st.button("삭제", key=f"gc_nd_{tw}", type="tertiary", width="content"):
+                st.session_state["_gc_pending_del"] = tid
                 _gc_rerun_task()
     done_key = "_gc_done_open"
     done_open = bool(st.session_state.get(done_key))
@@ -5913,7 +6024,6 @@ def _gc_mac_panel() -> None:
     st.markdown(
         """
 <style>
-div[class*="st-key-gc_mr_ne_"] button,
 div[class*="st-key-gc_mr_tr_"] button,
 div[class*="st-key-gc_mr_add"] button,
 div[class*="st-key-gc_mr_due_new_td"] button,
@@ -5927,6 +6037,21 @@ div[class*="st-key-gc_mr_due_"] button {
   line-height: 1.2 !important;
   white-space: nowrap !important;
   border-radius: 6px !important;
+}
+div[class*="st-key-gc_mr_ne_"] button,
+div[class*="st-key-gc_mr_nd_"] button {
+  min-height: 1.7rem !important;
+  height: auto !important;
+  padding: 0 0.1rem !important;
+  white-space: nowrap !important;
+}
+[data-testid="stTabs"] [role="tabpanel"]:not([hidden]) div[class*="st-key-gc_mr_ne_"] button p,
+[data-testid="stTabs"] [role="tabpanel"]:not([hidden]) div[class*="st-key-gc_mr_nd_"] button p {
+  font-family: "Source Sans", sans-serif !important;
+  font-size: 13.5px !important;
+  font-weight: 650 !important;
+  line-height: 1.4 !important;
+  color: rgb(15, 23, 42) !important;
 }
 div[class*="st-key-gc_mr_add_card"] [data-testid="stTextArea"] textarea {
   min-height: 68px !important;
