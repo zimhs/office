@@ -210,7 +210,9 @@ class GoogleCalendarTabTest(unittest.TestCase):
         self.assertNotIn('with st.expander("일정 추가"', src)
         self.assertIn("_gc_add_pop", src)
         self.assertIn("_gc_open_add_pop", src)
-        self.assertIn('key="gc_add_open"', src)
+        self.assertIn("_gc_open_add_for_day", src)
+        self.assertNotIn('key="gc_add_open"', src)
+        self.assertNotIn('>\n                        "일정 추가"', src)
         self.assertIn("gc_add_pop", src)
         add_css = src.split('div[class*="st-key-gc_add_pop"]', 1)[1].split(
             "div[class*=", 1
