@@ -1377,10 +1377,6 @@ def sync_shinil_gmail_to_calendar(
             chip["title"] = mail_event_title(str(meta.get("subject") or chip.get("title") or ""))
             _gc_cache_add_event(day, chip, flush=False)
     _gc_save_disk_events()
-    try:
-        _retitle_mail_calendar_events(cid)
-    except Exception:
-        pass
     state["ids"] = done
     state["label"] = str(lab.get("name") or label_name)
     if since is not None:
@@ -1792,8 +1788,44 @@ def _gc_pull_google_month(year: int, month: int) -> int:
     return sum(len(v or []) for v in merged.values())
 
 
+def _gc_mac_finish_done(list_id: str, token: str, gen: int) -> None:
+    """완료된 미리 알림은 연동 표시를 기다리지 않고 뒤에서 붙인다."""
+    if int(_MAC_GEN.get(list_id) or 0) != int(gen):
+        return
+    try:
+        done_rows = list_mac_reminders(token, completed=True)
+    except Exception:
+        return
+    if int(_MAC_GEN.get(list_id) or 0) != int(gen):
+        return
+    live = _MAC_LIVE.get(list_id) or {}
+    open_rows = [
+        row
+        for row in (live.get("rows") or [])
+        if str(row.get("status") or "") != "completed"
+    ]
+    rows = open_rows + done_rows
+    now = datetime.now(timezone.utc).timestamp()
+    _MAC_LIVE[list_id] = {
+        "gen": gen,
+        "rows": rows,
+        "part": "all",
+        "err": "",
+        "at": now,
+    }
+    box = _BG_API
+    box[f"tk:{list_id}"] = rows
+    box[f"mac_part:{list_id}"] = "all"
+    box[f"tk_at:{list_id}"] = now
+    try:
+        _gc_mac_disk_store_items(list_id, rows)
+        _gc_mac_disk_save()
+    except Exception:
+        pass
+
+
 def _gc_pull_mac_reminders() -> tuple[int, str]:
-    """연동실행: 맥 미리 알림 목록과 항목을 다시 읽는다. 화면 스레드에서는 호출하지 않는다."""
+    """연동실행: 열린 미리 알림만 기다린다. 완료 항목은 뒤에서 붙인다."""
     if not _mac_reminders_enabled():
         return 0, "이 기기에서는 미리 알림을 열 수 없습니다."
     try:
@@ -1818,25 +1850,31 @@ def _gc_pull_mac_reminders() -> tuple[int, str]:
             if not first_err:
                 first_err = _gc_mac_err_text(exc)
             continue
-        try:
-            done_rows = list_mac_reminders(token, completed=True)
-        except Exception:
-            done_rows = []
-        rows = open_rows + done_rows
+        kept_done = [
+            row
+            for row in (box.get(f"tk:{lid}") or [])
+            if str(row.get("status") or "") == "completed"
+        ]
+        rows = open_rows + kept_done
+        part = "all" if kept_done else "open"
         box[f"tk:{lid}"] = rows
-        box[f"mac_part:{lid}"] = "all"
+        box[f"mac_part:{lid}"] = part
         box[f"tk_at:{lid}"] = now
         box.pop(f"mac_items_err:{lid}", None)
         _MAC_LIVE[lid] = {
             "gen": gen,
             "rows": rows,
-            "part": "all",
+            "part": part,
             "err": "",
             "at": now,
         }
-        count += len(rows)
+        count += len(open_rows)
         try:
             _gc_mac_disk_store_items(lid, rows)
+        except Exception:
+            pass
+        try:
+            _MAC_BG.submit(_gc_mac_finish_done, lid, token, gen)
         except Exception:
             pass
     try:
@@ -1849,7 +1887,8 @@ def _gc_pull_mac_reminders() -> tuple[int, str]:
 
 
 def _gc_sync_job(year: int, month: int) -> str:
-    """연동실행. 화면을 붙잡지 않고 구글 일정·미리 알림을 맞춘 뒤 메일도 이어서 넣는다."""
+    """연동실행. 미리 알림은 구글 일정과 함께 읽고, 완료 항목은 뒤에서 붙인다."""
+    mac_fut = _MAC_BG.submit(_gc_pull_mac_reminders)
     mail_note = ""
     scope_err = ""
     try:
@@ -1873,7 +1912,7 @@ def _gc_sync_job(year: int, month: int) -> str:
     except Exception as exc:
         parts.append(f"구글 캘린더 연동 실패: {exc}")
     try:
-        n_mac, mac_note = _gc_pull_mac_reminders()
+        n_mac, mac_note = mac_fut.result()
         parts.append(mac_note or f"미리 알림 {n_mac}건")
     except Exception as exc:
         parts.append(f"미리 알림 연동 실패: {exc}")
@@ -5932,7 +5971,7 @@ def _gc_mini_panel() -> None:
 
 
 def _gc_work_panel() -> None:
-    """월간 달력 왼쪽은 미리 알림, 오른쪽은 할 일 목록. 제목과 아래 항목은 한 칸에 붙인다."""
+    """월간 달력 왼쪽은 할 일 목록, 오른쪽은 미리 알림. 제목과 아래 항목은 한 칸에 붙인다."""
     # 끝난 연동을 먼저 받는다. 감시가 먼저 화면을 다시 그리면
     # 결과가 버려지고 '연동 중…'이 그대로 남는다.
     _gc_take_sync_result()
@@ -5961,12 +6000,12 @@ div[class*="st-key-gc_board"] {
         unsafe_allow_html=True,
     )
     with st.container(key="gc_board"):
-        with st.container(key="gc_side_mac"):
-            _gc_mac_panel()
-        with st.container(key="gc_side_cal"):
-            _gc_cal_panel()
         with st.container(key="gc_side_tasks"):
             _gc_task_panel()
+        with st.container(key="gc_side_cal"):
+            _gc_cal_panel()
+        with st.container(key="gc_side_mac"):
+            _gc_mac_panel()
 
 
 def render_google_calendar_tab(
