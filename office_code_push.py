@@ -86,10 +86,28 @@ def push_office_code(*, message: str = "") -> Dict[str, object]:
             }
         committed = True
 
+    # 캐시처럼 코드가 아닌 수정이 있으면 rebase 가 거절된다. 잠시 치웠다가 되돌린다.
+    stashed = False
+    if _run(["git", "diff", "--quiet"], root).returncode != 0:
+        stash = _run(["git", "stash", "push", "-m", "office_code_push"], root)
+        if stash.returncode != 0:
+            return {
+                "ok": False,
+                "committed": committed,
+                "error": _err_text(stash) or "저장하지 않은 수정을 잠시 보관하지 못했습니다.",
+                "files": files,
+            }
+        stashed = True
+
+    def _restore_stash() -> None:
+        if stashed:
+            _run(["git", "stash", "pop"], root)
+
     # 로컬 커밋을 원격 main 위에 올린다. 뒤처져 있으면 fast-forward.
     rebase = _run(["git", "rebase", "FETCH_HEAD"], root)
     if rebase.returncode != 0:
         _run(["git", "rebase", "--abort"], root)
+        _restore_stash()
         # 로컬 커밋이 없으면 ff-only 로 맞추고 push 생략
         if not committed:
             ff = _run(["git", "merge", "--ff-only", "FETCH_HEAD"], root)
@@ -111,6 +129,7 @@ def push_office_code(*, message: str = "") -> Dict[str, object]:
             ),
             "files": files,
         }
+    _restore_stash()
 
     ahead = _run(["git", "rev-list", "--count", "FETCH_HEAD..HEAD"], root)
     ahead_n = 0
