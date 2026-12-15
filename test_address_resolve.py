@@ -236,6 +236,29 @@ class MergeAddressSourcesTest(unittest.TestCase):
                 "경기도 시흥시 공단1대로 391",
             )
 
+    def test_gasco_proxy_uses_parenthetical_customer(self):
+        self.assertEqual(_gasco_proxy_customer_name("가스코아산(동희)"), "동희")
+        self.assertEqual(_gasco_proxy_customer_name("Z가스코아산(대창)"), "대창")
+        self.assertEqual(_gasco_proxy_customer_name("가스코아산(에스앤지테크) -대진"), "에스앤지테크")
+        self.assertIsNone(_gasco_proxy_customer_name("가스코아산."))
+        self.assertIsNone(_gasco_proxy_customer_name("가스코아산(주)"))
+        self.assertIsNone(_gasco_proxy_customer_name("태광산업가스(영신쿼츠)"))
+        book = {
+            "가스코아산(대창)": "경기도 시흥시 공단1대로 391",
+            "동희": "충청남도 아산시 선장면 서부남로 150-46",
+        }
+        self.assertEqual(
+            _address_for_gasco_proxy("가스코아산(대창)", book, "경기도 시흥시 공단1대로 391"),
+            "경기도 시흥시 공단1대로 391",
+        )
+        self.assertEqual(
+            _address_for_gasco_proxy("가스코아산(동희)", book, "등록된 주소 정보가 없습니다."),
+            "충청남도 아산시 선장면 서부남로 150-46",
+        )
+        self.assertIsNone(
+            _address_for_gasco_proxy("가스코아산(없는곳)", book, None)
+        )
+
     def test_tab2_hint_and_clear_helpers_exist(self):
         with open(os.path.join(os.path.dirname(__file__), "app.py"), encoding="utf-8") as f:
             src = f.read()

@@ -2403,6 +2403,19 @@ def convert_dashboard_to_ppt(
 # ==========================================
 # ★ 네이버 크롤링 + DART API 하이브리드 유틸리티 ★
 # ==========================================
+def _gasco_proxy_customer_name(company_name) -> str | None:
+    """가스코아산(실거래처) 대납은 괄호 안이 조회 상호다. 가스코아산은 넣지 않는다."""
+    raw = unicodedata.normalize("NFC", str(company_name or "")).strip()
+    raw = raw.replace("（", "(").replace("）", ")")
+    matched = re.match(r"Z?가스코아산\(([^)]+)\)", raw)
+    if not matched:
+        return None
+    inner = re.sub(r"\s+", " ", matched.group(1)).strip()
+    if len(inner) < 2 or inner in {"주", "유"}:
+        return None
+    return inner
+
+
 def _company_name_candidates(company_name):
     """DART/네이버 검색용 상호 후보 최적화 (무한로딩 폭탄 제거)"""
     raw = str(company_name or "").strip()
@@ -2741,8 +2754,19 @@ def _factory_is_auth_error(err):
     )
 
 
-def _factory_http_get(url, api_key, extra_params, timeout=10):
-    """data.go.kr 호출. 짧은 타임아웃·1회 실패로 세션을 영구 차단하지 않음."""
+def _factory_timeout_payload(msg: str):
+    return {
+        "OpenAPI_ServiceResponse": {
+            "cmmMsgHeader": {
+                "errMsg": "TIMEOUT",
+                "returnAuthMsg": msg,
+            }
+        }
+    }
+
+
+def _factory_http_get(url, api_key, extra_params, timeout=8, deadline=None):
+    """data.go.kr 호출. JSON 한 번, 인증 오류일 때만 키 형식을 한 번 더."""
     if _api_should_skip("factory_is_blocked"):
         return {
             "OpenAPI_ServiceResponse": {
@@ -2752,96 +2776,74 @@ def _factory_http_get(url, api_key, extra_params, timeout=10):
                 }
             }
         }
+    if deadline is not None and time.monotonic() > deadline:
+        return _factory_timeout_payload(
+            "공장등록 조회 시간을 넘겼습니다. 주소 힌트를 넣거나 다시 조회해 주세요."
+        )
 
     raw_key = str(api_key or "").strip()
     decoded = urllib.parse.unquote(raw_key)
     encoded = urllib.parse.quote(decoded, safe="")
-
     base_extra = {}
     for k, v in (extra_params or {}).items():
         if v is not None and str(v).strip() != "":
             base_extra[k] = str(v).strip()
 
-    attempts = [("params", decoded)]
-    if encoded != decoded:
-        attempts.append(("raw", encoded))
-    if "%" in raw_key and raw_key not in (encoded, decoded):
-        attempts.append(("raw", raw_key))
-
     headers = {
         "User-Agent": "Mozilla/5.0 (compatible; office-dashboard/1.0)",
         "Accept": "application/json, application/xml, text/xml, */*",
     }
+    keys = [decoded]
+    if encoded != decoded:
+        keys.append(encoded)
     last_payload = None
     last_auth_err = ""
     last_net_err = ""
-    for mode, key in attempts:
-        for resp_type in ("json", "xml"):
-            q = {"pageNo": "1", "numOfRows": "20", "type": resp_type}
-            q.update(base_extra)
-            for try_i in range(2):
-                try:
-                    if mode == "params":
-                        params = dict(q)
-                        params["serviceKey"] = key
-                        r = requests.get(url, params=params, headers=headers, timeout=timeout)
-                    else:
-                        qs = urllib.parse.urlencode(q, doseq=True)
-                        r = requests.get(
-                            f"{url}?serviceKey={key}&{qs}",
-                            headers=headers,
-                            timeout=timeout,
-                        )
-                    payload = _factory_parse_response_text(r.text)
-                    last_payload = payload
-                    items, err = _factory_extract_items(payload)
-                    if items or not err:
-                        _api_note_ok("factory_is_blocked")
-                        return payload
-                    if _factory_is_auth_error(err):
-                        last_auth_err = err
-                        break
-                    if _factory_err_is_transient(err) and try_i == 0:
-                        time.sleep(0.4)
-                        continue
-                    break
-                except Exception as e:
-                    last_net_err = str(e)
-                    err_str = last_net_err.lower()
-                    retryable = any(
-                        x in err_str
-                        for x in ("timeout", "timed out", "connection", "max retries", "reset")
-                    )
-                    if retryable and try_i == 0:
-                        time.sleep(0.5)
-                        continue
-                    if retryable:
-                        _api_note_fail("factory_is_blocked", threshold=3, cooldown_s=90)
-                        last_payload = {
-                            "OpenAPI_ServiceResponse": {
-                                "cmmMsgHeader": {
-                                    "errMsg": "TIMEOUT",
-                                    "returnAuthMsg": (
-                                        "공장등록 서버 응답이 느립니다. "
-                                        "잠시 후 「다시 조회」를 눌러 주세요."
-                                    ),
-                                }
-                            }
+    for key_i, key in enumerate(keys):
+        if deadline is not None and time.monotonic() > deadline:
+            break
+        q = {"pageNo": "1", "numOfRows": "10", "type": "json"}
+        q.update(base_extra)
+        params = dict(q)
+        params["serviceKey"] = key
+        try:
+            response = requests.get(url, params=params, headers=headers, timeout=(3, timeout))
+            payload = _factory_parse_response_text(response.text[:1_500_000])
+        except Exception as exc:
+            last_net_err = str(exc)
+            err_str = last_net_err.lower()
+            retryable = any(
+                x in err_str
+                for x in ("timeout", "timed out", "connection", "max retries", "reset")
+            )
+            if retryable:
+                _api_note_fail("factory_is_blocked", threshold=3, cooldown_s=90)
+                last_payload = _factory_timeout_payload(
+                    "공장등록 서버 응답이 느립니다. 잠시 후 「다시 조회」를 눌러 주세요."
+                )
+            else:
+                last_payload = {
+                    "OpenAPI_ServiceResponse": {
+                        "cmmMsgHeader": {
+                            "errMsg": "REQUEST_FAIL",
+                            "returnAuthMsg": last_net_err,
                         }
-                    else:
-                        last_payload = {
-                            "OpenAPI_ServiceResponse": {
-                                "cmmMsgHeader": {
-                                    "errMsg": "REQUEST_FAIL",
-                                    "returnAuthMsg": last_net_err,
-                                }
-                            }
-                        }
-                    break
-            if last_auth_err:
-                break
+                    }
+                }
+            break
+        last_payload = payload
+        items, err = _factory_extract_items(payload)
+        if items or not err:
+            _api_note_ok("factory_is_blocked")
+            return payload
+        if _factory_is_auth_error(err) and key_i == 0 and len(keys) > 1:
+            last_auth_err = err
+            continue
+        if _factory_is_auth_error(err):
+            last_auth_err = err
+        break
 
-    if last_auth_err:
+    if last_auth_err and last_payload is None:
         return {
             "OpenAPI_ServiceResponse": {
                 "cmmMsgHeader": {
@@ -2932,8 +2934,12 @@ def _factory_row_to_info(prod_row, land_row=None):
 
 
 @st.cache_data(ttl=86400, show_spinner=False)
-def fetch_factory_registry(company_name, address=None, api_key=None, _cache_v=5):
+def fetch_factory_registry(company_name, address=None, api_key=None, _cache_v=7):
     """공장등록 생산정보+필지정보 조회. 상호+주소로 동명 오매칭 방지."""
+    proxy = _gasco_proxy_customer_name(company_name)
+    is_gasco_proxy = bool(proxy)
+    if proxy:
+        company_name = proxy
     empty = {
         "ok": False,
         "company": "",
@@ -2964,15 +2970,18 @@ def fetch_factory_registry(company_name, address=None, api_key=None, _cache_v=5)
     candidates = _company_name_candidates(company_name)
     loc_tokens = _loc_tokens_from_address(address)
     adres_hint = " ".join(loc_tokens[:2]).strip() if loc_tokens else ""
+    deadline = time.monotonic() + 16
 
     def _search(url, names, with_adres=True):
         last_err = ""
         found = []
         for name in names:
+            if time.monotonic() > deadline:
+                return [], "공장등록 조회 시간을 넘겼습니다. 주소 힌트를 넣거나 다시 조회해 주세요.", False
             params = {"cmpnyNm": name}
             if with_adres and adres_hint:
                 params["adres"] = adres_hint
-            payload = _factory_http_get(url, key, params)
+            payload = _factory_http_get(url, key, params, deadline=deadline)
             items, err = _factory_extract_items(payload)
             if err and not items:
                 last_err = err
@@ -2984,16 +2993,16 @@ def fetch_factory_registry(company_name, address=None, api_key=None, _cache_v=5)
                 break
         return found, last_err, False
 
-    # 1) 회사명(+지역) → 2) 회사명만 (지역 파라미터 때문에 0건 나는 경우 완화)
+    # 1) 회사명(+지역) → 지역을 넣었는데 0건일 때만 회사명만 다시
     prod_items, last_err, fatal = _search(
-        FACTORY_API_PROD_URL, candidates[:5], with_adres=True
+        FACTORY_API_PROD_URL, candidates[:2], with_adres=bool(adres_hint)
     )
     if fatal:
         empty["error"] = last_err
         return empty
-    if not prod_items:
+    if not prod_items and adres_hint:
         prod_items, last_err2, fatal = _search(
-            FACTORY_API_PROD_URL, candidates[:5], with_adres=False
+            FACTORY_API_PROD_URL, candidates[:2], with_adres=False
         )
         last_err = last_err2 or last_err
         if fatal:
@@ -3002,14 +3011,14 @@ def fetch_factory_registry(company_name, address=None, api_key=None, _cache_v=5)
 
     if not prod_items:
         land_items, last_err3, fatal = _search(
-            FACTORY_API_LAND_URL, candidates[:4], with_adres=True
+            FACTORY_API_LAND_URL, candidates[:2], with_adres=bool(adres_hint)
         )
         if fatal:
             empty["error"] = last_err3
             return empty
-        if not land_items:
+        if not land_items and adres_hint:
             land_items, last_err4, fatal = _search(
-                FACTORY_API_LAND_URL, candidates[:4], with_adres=False
+                FACTORY_API_LAND_URL, candidates[:2], with_adres=False
             )
             last_err3 = last_err4 or last_err3
             if fatal:
@@ -3030,6 +3039,23 @@ def fetch_factory_registry(company_name, address=None, api_key=None, _cache_v=5)
         if _factory_err_is_transient(empty["error"]):
             raise _LookupTransientError(empty["error"])
         return empty
+
+    if is_gasco_proxy and prod_items and not loc_tokens:
+        def _core(name):
+            return re.sub(
+                r"주식회사|㈜|\(주\)|유한회사|\(유\)|\s+",
+                "",
+                str(name or ""),
+            )
+
+        want = {_core(cand) for cand in candidates if _core(cand)}
+        exact = [it for it in prod_items if _core(it.get("cmpnyNm")) in want]
+        if len(exact) == 1:
+            prod_items = exact
+        elif len(exact) > 1 or len(prod_items) > 1:
+            label = candidates[0] if candidates else company_name
+            empty["error"] = f"『{label}』 공장등록이 여러 곳입니다. 주소 힌트를 넣어 주세요."
+            return empty
 
     best_prod, score = _factory_pick_best(prod_items, loc_tokens, candidates)
     # 주소 토큰 전부 거절됐을 때: 상호만 정확히 맞는 1건이면 허용
@@ -3073,13 +3099,14 @@ def fetch_factory_registry(company_name, address=None, api_key=None, _cache_v=5)
     land_params = {"cmpnyNm": best_prod.get("cmpnyNm") or candidates[0]}
     if manage_no:
         land_params["fctryManageNo"] = manage_no
-    land_payload = _factory_http_get(FACTORY_API_LAND_URL, key, land_params)
+    land_payload = _factory_http_get(FACTORY_API_LAND_URL, key, land_params, deadline=deadline)
     land_items, _ = _factory_extract_items(land_payload)
-    if not land_items and not manage_no:
+    if not land_items and not manage_no and time.monotonic() <= deadline:
         land_payload = _factory_http_get(
             FACTORY_API_LAND_URL,
             key,
             {"cmpnyNm": best_prod.get("cmpnyNm") or candidates[0]},
+            deadline=deadline,
         )
         land_items, _ = _factory_extract_items(land_payload)
     if land_items:
@@ -3332,14 +3359,18 @@ def _opendart_company_rest(api_key: str, corp_code: str):
 
 
 @st.cache_data(show_spinner=False, max_entries=100)
-def get_company_info_hybrid(company_name, dart_api_key=None, address=None, _cache_v=11):
+def get_company_info_hybrid(company_name, dart_api_key=None, address=None, _cache_v=12):
     """기업정보 조회. DART 1회 실패로 세션을 영구 차단하지 않음."""
     import socket
     
     import re
-    clean_name = re.sub(r'\(.*?\)|\[.*?\]|주식회사|수식회사|㈜|\(주\)|주\)', '', str(company_name)).strip()
-    if not clean_name:
-        clean_name = str(company_name)
+    proxy = _gasco_proxy_customer_name(company_name)
+    if proxy:
+        clean_name = proxy
+    else:
+        clean_name = re.sub(r'\(.*?\)|\[.*?\]|주식회사|수식회사|㈜|\(주\)|주\)', '', str(company_name)).strip()
+        if not clean_name:
+            clean_name = str(company_name)
     candidates = [clean_name]
     loc_tokens = _loc_tokens_from_address(address)
     loc_hint = " ".join(loc_tokens[:3]).strip()
@@ -6173,6 +6204,32 @@ def resolve_client_address(client_name, addr_dict):
         exactish.sort(key=lambda h: abs(len(h[2]) - len(n)))
         if exactish and abs(len(exactish[0][2]) - len(n)) <= 2:
             return exactish[0][1]
+    return None
+
+
+def _address_for_gasco_proxy(client_name, addr_dict, current=None):
+    """대납 거래처 주소. 등록 주소가 있으면 그대로 두고, 없으면 괄호 안 상호로 찾는다."""
+    missing = "등록된 주소 정보가 없습니다."
+    cur = str(current or "").strip()
+    if cur and cur != missing:
+        return cur
+    inner = _gasco_proxy_customer_name(client_name)
+    if not inner:
+        return None
+    raw = str(client_name or "").strip()
+    for cand in (
+        raw,
+        f"가스코아산({inner})",
+        f"Z가스코아산({inner})",
+        inner,
+        f"(주){inner}",
+        f"{inner}(주)",
+        f"주식회사{inner}",
+        f"주식회사 {inner}",
+    ):
+        hit = resolve_client_address(cand, addr_dict)
+        if hit and str(hit).strip() and str(hit).strip() != missing:
+            return str(hit).strip()
     return None
 
 
@@ -19875,20 +19932,28 @@ def _dash_filter_and_tabs_fragment() -> None:
                             _addr_for_lookup = None
                             if str(_corp_addr_override or "").strip():
                                 _addr_for_lookup = str(_corp_addr_override).strip()
-                            elif not _corp_query_is_override:
-                                _addr_for_lookup = (
-                                    client_addr
-                                    if client_addr and client_addr != "등록된 주소 정보가 없습니다."
-                                    else None
-                                )
                             else:
-                                # 목록 외 상호: 주소록에 같은 이름이 있으면 활용
-                                _ov_addr = resolve_client_address(_corp_query_name, addr_dict)
-                                if _ov_addr and _ov_addr != "등록된 주소 정보가 없습니다.":
-                                    _addr_for_lookup = _ov_addr
+                                _base_addr = None
+                                if not _corp_query_is_override:
+                                    _base_addr = (
+                                        client_addr
+                                        if client_addr and client_addr != "등록된 주소 정보가 없습니다."
+                                        else None
+                                    )
+                                else:
+                                    _ov_addr = resolve_client_address(_corp_query_name, addr_dict)
+                                    if _ov_addr and _ov_addr != "등록된 주소 정보가 없습니다.":
+                                        _base_addr = _ov_addr
+                                _addr_for_lookup = _address_for_gasco_proxy(
+                                    _corp_query_name, addr_dict, _base_addr
+                                )
+                            _proxy_name = _gasco_proxy_customer_name(_corp_query_name)
+                            if _proxy_name:
+                                st.caption(f"실거래처 {_proxy_name}으로 기업정보를 조회합니다.")
 
                             _memo_key = (
                                 str(_corp_query_name),
+                                str(_proxy_name or ""),
                                 str(dart_api_key or ""),
                                 str(_addr_for_lookup or ""),
                                 "ov" if _corp_query_is_override else "sel",
