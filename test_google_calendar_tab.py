@@ -575,6 +575,22 @@ class GoogleCalendarGmailSyncTest(unittest.TestCase):
             "견적 요청서",
         )
         self.assertEqual(gc.calendar_chip_label({"title": "미팅", "hhmm": "09:00"}), "09:00 미팅")
+        from datetime import date as d
+
+        bundle = gc._gc_mail_bundle(
+            d(2026, 12, 10),
+            [
+                {"title": "신일가스 화성공장", "description": "메일 열기: https://mail.google.com/x"},
+                {"title": "RE: 에스엔케이", "description": "메일 열기: https://mail.google.com/y"},
+            ],
+        )
+        self.assertEqual(gc.calendar_chip_label(bundle), "메일")
+        self.assertIn("신일가스 화성공장", bundle["description"])
+        self.assertIn("RE: 에스엔케이", bundle["description"])
+        rec = gc._gc_memo_record(bundle)
+        self.assertEqual(rec["title"], "메일")
+        self.assertIn("신일가스 화성공장\nRE: 에스엔케이", rec["note"])
+        self.assertFalse(rec["writable"])
 
     def test_mail_memo_subject_comes_from_thread(self):
         ev = {

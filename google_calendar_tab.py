@@ -775,8 +775,37 @@ def mail_subject_from_event(ev: dict | None) -> str:
     return ""
 
 
+def _gc_mail_subject_line(ev: dict | None) -> str:
+    """메일 일정 하나에서 메모에 넣을 제목."""
+    sub = mail_subject_from_event(ev)
+    text = mail_event_title(sub) if sub else ""
+    if text and text != GC_MAIL_CHIP_TITLE:
+        return text
+    title = str((ev or {}).get("title") or "").strip()
+    if title and title != GC_MAIL_CHIP_TITLE:
+        return title
+    return "(제목 없음)"
+
+
+def _gc_mail_bundle(day: date, mails: list[dict]) -> dict:
+    """같은 날 메일은 칸 하나로 모으고, 제목은 메모에 둔다."""
+    lines = [_gc_mail_subject_line(ev) for ev in mails or []]
+    return {
+        "title": GC_MAIL_CHIP_TITLE,
+        "day": day.isoformat(),
+        "description": "\n".join(lines),
+        "id": "mailbundle-" + day.strftime("%Y%m%d"),
+        "cal_id": "",
+        "cal": "메일",
+        "writable": False,
+        "mail_bundle": True,
+    }
+
+
 def calendar_chip_label(ev: dict | None) -> str:
-    """칸에는 짧게. 메일은 제목을 쓴다."""
+    """칸에는 짧게. 같은 날 메일은 '메일' 한 칸."""
+    if (ev or {}).get("mail_bundle"):
+        return GC_MAIL_CHIP_TITLE
     if is_mail_calendar_event(ev):
         title = mail_event_title(mail_subject_from_event(ev))
     else:
@@ -2031,6 +2060,20 @@ def _gc_find_event(by_day: dict[str, list[dict]], event_id: str) -> dict | None:
     eid = str(event_id or "")
     if not eid:
         return None
+    if eid.startswith("mailbundle-") and len(eid) == len("mailbundle-") + 8:
+        stamp = eid[-8:]
+        try:
+            day = date(int(stamp[:4]), int(stamp[4:6]), int(stamp[6:8]))
+        except ValueError:
+            return None
+        mails = [
+            ev
+            for ev in (by_day or {}).get(day.isoformat()) or []
+            if is_mail_calendar_event(ev) and not ev.get("task_chip")
+        ]
+        if not mails:
+            return None
+        return _gc_mail_bundle(day, mails)
     for items in (by_day or {}).values():
         for ev in items or []:
             if str(ev.get("id") or "") == eid:
@@ -3231,6 +3274,22 @@ def _gc_memo_record(ev: dict, *, need_auth: bool = False) -> dict:
     """제목 클릭 즉시 띄울 메모. 서버를 다시 그리지 않는다."""
     title = str(ev.get("title") or "(제목 없음)")
     note = str(ev.get("description") or "")
+    if ev.get("mail_bundle"):
+        return {
+            "title": GC_MAIL_CHIP_TITLE,
+            "meta": str(ev.get("day") or "")[:10],
+            "note": note,
+            "day": str(ev.get("day") or "")[:10],
+            "hhmm": "",
+            "calName": "메일",
+            "writable": False,
+            "server": False,
+            "id": str(ev.get("id") or ""),
+            "cal": "",
+            "mail": False,
+            "msg": "",
+            "thread": "",
+        }
     mail = is_mail_calendar_event(ev)
     if mail:
         sub = mail_subject_from_event(ev)
@@ -3885,8 +3944,21 @@ div[class*="st-key-gc_cellpink"] {
                             args=(d,),
                         )
                         if items:
+                            mails = [
+                                ev
+                                for ev in items
+                                if is_mail_calendar_event(ev) and not ev.get("task_chip")
+                            ]
+                            rest = [
+                                ev
+                                for ev in items
+                                if not (is_mail_calendar_event(ev) and not ev.get("task_chip"))
+                            ]
+                            shown = list(rest)
+                            if mails:
+                                shown.append(_gc_mail_bundle(d, mails))
                             with st.container(key=f"gc_evlist_{stamp}"):
-                                for idx, ev in enumerate(items):
+                                for idx, ev in enumerate(shown):
                                     eid = str(ev.get("id") or "")
                                     cid = str(ev.get("cal_id") or "")
                                     lab = calendar_chip_label(ev)
@@ -3941,7 +4013,9 @@ def _render_event_memo_pop(ev: dict) -> None:
     cid = str(ev.get("cal_id") or "")
     note = str(ev.get("description") or "")
     sub = ""
-    if is_mail_calendar_event(ev):
+    if ev.get("mail_bundle"):
+        title = GC_MAIL_CHIP_TITLE
+    elif is_mail_calendar_event(ev):
         sub = gmail_subject_for_event(ev)
         if sub:
             title = sub
