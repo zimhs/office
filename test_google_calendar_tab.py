@@ -159,7 +159,7 @@ class GoogleCalendarTabTest(unittest.TestCase):
         self.assertIn("mini_month_weeks", src)
         self.assertIn("gc_board", src)
         self.assertIn("grid-template-columns: minmax(240px, 1.15fr)", src)
-        self.assertLess(panel.find("_gc_task_panel()"), panel.find("_gc_mac_panel()"))
+        self.assertLess(panel.find("_gc_mac_panel()"), panel.find("_gc_task_panel()"))
         self.assertIn("_gc_mac_panel", src)
         self.assertIn("_gc_task_panel", src)
         self.assertIn("_gc_mini_panel", src)
