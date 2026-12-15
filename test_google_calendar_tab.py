@@ -140,6 +140,9 @@ class GoogleCalendarTabTest(unittest.TestCase):
         self.assertIn("_gc_pull_google_month", job)
         self.assertIn("_gc_pull_mac_reminders", job)
         self.assertIn("_gc_sync_watch", src)
+        panel = src.split("def _gc_work_panel", 1)[1].split("\ndef ", 1)[0]
+        self.assertLess(panel.find("_gc_take_sync_result"), panel.find("_gc_sync_watch"))
+        self.assertIn("fut is None or fut.done()", panel)
         self.assertNotIn("_gc_sync_google(y, m)", click)
         self.assertIn("GC_MAIL_SYNC_BATCH = 20", src)
         self.assertIn("gc_head_acts", src)
