@@ -64,6 +64,8 @@ _MAC_FUTS: dict[str, Any] = {}
 _MAC_LIVE: dict[str, dict] = {}
 _MAC_GEN: dict[str, int] = {}
 _SYNC_BG = ThreadPoolExecutor(max_workers=1, thread_name_prefix="gc-sync")
+_TASK_BG = ThreadPoolExecutor(max_workers=1, thread_name_prefix="gc-task")
+_TASK_WRITE_ERR = ""
 _SYNC_STATE: dict[str, Any] = {"fut": None}
 _BG_API: dict[str, Any] = {}
 
@@ -1514,6 +1516,67 @@ def uncomplete_task(list_id: str, task_id: str) -> dict:
         f"{_TASK_API}/lists/{urllib.parse.quote(list_id, safe='')}/tasks/{urllib.parse.quote(task_id, safe='')}",
         {"status": "needsAction"},
     )
+
+
+def _gc_task_write_patch(list_id: str, task_id: str, fields: dict) -> None:
+    """화면은 먼저 바꾸고, 구글 할 일 반영은 뒤에서 한다."""
+    global _TASK_WRITE_ERR
+    try:
+        patch_task(list_id, task_id, fields)
+    except Exception as exc:
+        _TASK_WRITE_ERR = f"구글 할 일 반영 실패, 대시보드에만 저장: {exc}"
+
+
+def _gc_task_write_delete(list_id: str, task_id: str) -> None:
+    global _TASK_WRITE_ERR
+    try:
+        delete_task(list_id, task_id)
+    except Exception as exc:
+        _TASK_WRITE_ERR = f"구글 할 일 삭제 실패: {exc}"
+
+
+def _gc_task_take_write_err() -> None:
+    global _TASK_WRITE_ERR
+    err = _TASK_WRITE_ERR
+    if not err:
+        return
+    _TASK_WRITE_ERR = ""
+    st.warning(err)
+
+
+def _gc_click_task_edit(tid: str, tw: str, title: str, open_this: bool) -> None:
+    """수정·저장은 콜백에서만 표시를 바꾼다. 다시 그리기를 한 번 더 하지 않는다."""
+    if open_this:
+        st.session_state["_gc_pending_note"] = {
+            "id": tid,
+            "title": st.session_state.get(f"gc_title_{tw}") or title,
+            "notes": st.session_state.get(f"gc_note_{tw}") or "",
+            "due": _gc_due_text(st.session_state.get(f"gc_due_{tw}")),
+        }
+        st.session_state["_gc_note_edit"] = ""
+        return
+    st.session_state["_gc_note_edit"] = tid
+
+
+def _gc_click_task_del(tid: str) -> None:
+    st.session_state["_gc_pending_del"] = tid
+
+
+def _gc_click_mac_edit(tid: str, tw: str, title: str, open_this: bool) -> None:
+    if open_this:
+        st.session_state["_gc_mac_pending_note"] = {
+            "id": tid,
+            "title": st.session_state.get(f"gc_mr_title_{tw}") or title,
+            "notes": st.session_state.get(f"gc_mr_note_{tw}") or "",
+            "due": _gc_due_text(st.session_state.get(f"gc_mr_due_{tw}")),
+        }
+        st.session_state["_gc_mac_note_edit"] = ""
+        return
+    st.session_state["_gc_mac_note_edit"] = tid
+
+
+def _gc_click_mac_del(tid: str) -> None:
+    st.session_state["_gc_mac_pending_del"] = tid
 
 
 def _gc_api_box() -> dict:
@@ -3163,6 +3226,25 @@ def _gc_cached_tasks(list_id: str, *, force: bool = False) -> list[dict]:
         box[f"tk_at:{list_id}"] = datetime.now(timezone.utc).timestamp()
         return local
     return merge_tasks_with_google(list_id)
+
+
+def _gc_keep_disk_open(list_id: str) -> None:
+    """화면에만 있고 파일에 없는 항목을 저장이 지우지 않게, 파일에만 있는 열린 항목은 다시 붙인다."""
+    if not list_id or _is_mac_rem_list(list_id):
+        return
+    disk = load_local_tasks(list_id)
+    box = _gc_api_box()
+    cached = box.get(f"tk:{list_id}")
+    if not isinstance(cached, list):
+        return
+    have = {str(t.get("id") or "") for t in cached if isinstance(t, dict)}
+    extra = [
+        t
+        for t in disk
+        if str(t.get("id") or "") not in have and str(t.get("status") or "") != "completed"
+    ]
+    if extra:
+        box[f"tk:{list_id}"] = extra + [t for t in cached if isinstance(t, dict)]
 
 
 def _gc_set_tasks(list_id: str, tasks: list[dict]) -> None:
@@ -5568,34 +5650,31 @@ def _gc_render_mac_task(task: dict, edit_id: str, *, done: bool) -> None:
                 st.session_state["_gc_mac_pending_restore"] = tid
                 _gc_rerun_task()
             return
-        if st.button(
+        st.button(
             "저장" if open_this else "수정",
             key=f"gc_mr_ne_{tw}",
             type="tertiary",
             width="content",
-        ):
-            if open_this:
-                st.session_state["_gc_mac_pending_note"] = {
-                    "id": tid,
-                    "title": st.session_state.get(f"gc_mr_title_{tw}") or title,
-                    "notes": st.session_state.get(f"gc_mr_note_{tw}") or "",
-                    "due": _gc_due_text(st.session_state.get(f"gc_mr_due_{tw}")),
-                }
-                st.session_state["_gc_mac_note_edit"] = ""
-            else:
-                st.session_state["_gc_mac_note_edit"] = tid
-            _gc_rerun_task()
+            on_click=_gc_click_mac_edit,
+            args=(tid, tw, title, open_this),
+        )
     with row[2]:
         if done:
             return
-        if st.button("삭제", key=f"gc_mr_nd_{tw}", type="tertiary", width="content"):
-            st.session_state["_gc_mac_pending_del"] = tid
-            _gc_rerun_task()
+        st.button(
+            "삭제",
+            key=f"gc_mr_nd_{tw}",
+            type="tertiary",
+            width="content",
+            on_click=_gc_click_mac_del,
+            args=(tid,),
+        )
 
 
 @st.fragment
 def _gc_task_panel() -> None:
     """할 일만 이 조각을 다시 그린다."""
+    _gc_task_take_write_err()
     lid = str(st.session_state.get("_gc_lid") or "")
     if _is_mac_rem_list(lid):
         lid = ""
@@ -5658,8 +5737,19 @@ def _gc_task_panel() -> None:
         has_due = "due" in pending_note
         due_in = _gc_task_due_day(pending_note.get("due")) if has_due else ""
         cur = []
-        for t in load_local_tasks(lid):
+        old_due = ""
+        old_title = ""
+        fields: dict[str, Any] = {}
+        cached = _gc_api_box().get(f"tk:{lid}")
+        source = (
+            [dict(t) for t in cached if isinstance(t, dict)]
+            if isinstance(cached, list) and cached
+            else load_local_tasks(lid)
+        )
+        for t in source:
             if str(t.get("id")) == nid:
+                old_due = _gc_task_due_day(t.get("due"))
+                old_title = str(t.get("title") or "")
                 t = dict(t)
                 t["notes"] = ntxt
                 if title_in:
@@ -5667,19 +5757,16 @@ def _gc_task_panel() -> None:
                 if has_due:
                     t["due"] = due_in
                 if not t.get("local_only") and nid and not nid.startswith("local-"):
-                    fields: dict[str, Any] = {"notes": ntxt}
+                    fields = {"notes": ntxt}
                     if title_in:
                         fields["title"] = title_in
                     if has_due:
                         fields["due"] = _gc_google_due(due_in) or None
-                    try:
-                        patch_task(lid, nid, fields)
-                    except Exception as e:
-                        t["local_only"] = True
-                        st.warning(f"구글 할 일 반영 실패, 대시보드에만 저장: {e}")
             cur.append(t)
         save_local_tasks(lid, cur)
-        if has_due:
+        if fields:
+            _TASK_BG.submit(_gc_task_write_patch, lid, nid, fields)
+        if due_in != old_due or ((due_in or old_due) and title_in and title_in != old_title):
             st.session_state["_gc_cal_refresh"] = True
     pending_done = st.session_state.pop("_gc_pending_done", None)
     if pending_done and lid and _is_mac_rem_list(lid):
@@ -5723,12 +5810,7 @@ def _gc_task_panel() -> None:
             if _gc_task_due_day(t.get("due")):
                 st.session_state["_gc_cal_refresh"] = True
             if not t.get("local_only") and nid and not nid.startswith("local-"):
-                try:
-                    delete_task(lid, nid)
-                except Exception as e:
-                    st.warning(f"구글 할 일 삭제 실패: {e}")
-                    left.append(t)
-                    continue
+                _TASK_BG.submit(_gc_task_write_delete, lid, nid)
             removed = True
         if removed or len(left) != len(source):
             save_local_tasks(lid, left)
@@ -5872,6 +5954,7 @@ div[class*="st-key-gc_mr_td_"] [data-testid="stWidgetLabel"] p {
     )
     if not tlists:
         return
+    _gc_keep_disk_open(lid)
     try:
         tasks = _gc_cached_tasks(lid) if lid else []
     except Exception as e:
@@ -5931,27 +6014,23 @@ div[class*="st-key-gc_mr_td_"] [data-testid="stWidgetLabel"] p {
                         due_default = None
                     _gc_render_due_compact(f"gc_due_{tw}", value=due_default)
         with row[1]:
-            if st.button(
+            st.button(
                 "저장" if open_this else "수정",
                 key=f"gc_ne_{tw}",
                 type="tertiary",
                 width="content",
-            ):
-                if open_this:
-                    st.session_state["_gc_pending_note"] = {
-                        "id": tid,
-                        "title": st.session_state.get(f"gc_title_{tw}") or title,
-                        "notes": st.session_state.get(f"gc_note_{tw}") or "",
-                        "due": _gc_due_text(st.session_state.get(f"gc_due_{tw}")),
-                    }
-                    st.session_state["_gc_note_edit"] = ""
-                else:
-                    st.session_state["_gc_note_edit"] = tid
-                _gc_rerun_task()
+                on_click=_gc_click_task_edit,
+                args=(tid, tw, title, open_this),
+            )
         with row[2]:
-            if st.button("삭제", key=f"gc_nd_{tw}", type="tertiary", width="content"):
-                st.session_state["_gc_pending_del"] = tid
-                _gc_rerun_task()
+            st.button(
+                "삭제",
+                key=f"gc_nd_{tw}",
+                type="tertiary",
+                width="content",
+                on_click=_gc_click_task_del,
+                args=(tid,),
+            )
     done_key = "_gc_done_open"
     done_open = bool(st.session_state.get(done_key))
     if st.button(
