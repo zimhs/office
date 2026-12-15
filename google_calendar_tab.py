@@ -3378,6 +3378,17 @@ def _gc_open_add_pop() -> None:
     st.session_state.pop("gc_ev_note", None)
 
 
+def _gc_open_add_for_day(day: date) -> None:
+    """날짜 숫자를 누르면 그 날짜로 일정 추가 창을 연다."""
+    already = bool(st.session_state.get("_gc_add_pop"))
+    _gc_set_sel_day(day)
+    st.session_state["_gc_memo_open"] = False
+    if already:
+        st.session_state["gc_ev_day"] = day
+        return
+    _gc_open_add_pop()
+
+
 def _gc_close_add_pop() -> None:
     st.session_state["_gc_add_pop"] = False
 
@@ -3846,7 +3857,7 @@ div[class*="st-key-gc_cellpink"] {
                             key=f"gc_day_{stamp}",
                             type="tertiary",
                             width="stretch",
-                            on_click=_gc_set_sel_day,
+                            on_click=_gc_open_add_for_day,
                             args=(d,),
                         )
                         if items:
@@ -4901,7 +4912,7 @@ div[class*="st-key-gc_head_acts"] button {
                 f'<div class="gc-ym">{html.escape(f"{y}년 {m}월")}</div>',
                 unsafe_allow_html=True,
             )
-        top = st.columns([1.05, 1.05, 3.15, 2.55], vertical_alignment="center")
+        top = st.columns([1.05, 1.05, 4.4, 1.3], vertical_alignment="center")
         with top[0]:
             st.button(
                 "오늘",
@@ -4929,22 +4940,13 @@ div[class*="st-key-gc_head_acts"] button {
             pass
         with top[3]:
             with st.container(key="gc_head_acts"):
-                a1, a2 = st.columns(2, gap="small")
-                with a1:
-                    st.button(
-                        "일정 추가",
-                        type="primary",
-                        key="gc_add_open",
-                        on_click=_gc_open_add_pop,
-                    )
-                with a2:
-                    st.button(
-                        "연동실행",
-                        type="primary",
-                        key="gc_sync_run",
-                        on_click=_gc_run_sync_click,
-                        disabled=bool(st.session_state.get("_gc_sync_busy")),
-                    )
+                st.button(
+                    "연동실행",
+                    type="primary",
+                    key="gc_sync_run",
+                    on_click=_gc_run_sync_click,
+                    disabled=bool(st.session_state.get("_gc_sync_busy")),
+                )
     if st.session_state.get("_gc_sync_busy"):
         st.caption(st.session_state.get("_gc_sync_msg") or "연동 중…")
     else:
