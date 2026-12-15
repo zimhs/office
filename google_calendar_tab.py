@@ -5858,7 +5858,7 @@ def _gc_mini_panel() -> None:
 
 
 def _gc_work_panel() -> None:
-    """월간 달력 좌우에 할 일 목록·미리 알림을 둔다."""
+    """월간 달력 왼쪽은 미리 알림, 오른쪽은 할 일 목록."""
     # 끝난 연동을 먼저 받는다. 감시가 먼저 화면을 다시 그리면
     # 결과가 버려지고 '연동 중…'이 그대로 남는다.
     _gc_take_sync_result()
@@ -5872,13 +5872,13 @@ def _gc_work_panel() -> None:
             )
     if st.session_state.get("_gc_sync_busy"):
         _gc_sync_watch()
-    tasks, cal, rem = st.columns([1.15, 2.55, 1.15], gap="small")
-    with tasks:
-        _gc_task_panel()
-    with cal:
-        _gc_cal_panel()
+    rem, cal, tasks = st.columns([1.15, 2.55, 1.15], gap="small")
     with rem:
         _gc_mac_panel()
+    with cal:
+        _gc_cal_panel()
+    with tasks:
+        _gc_task_panel()
 
 
 def render_google_calendar_tab(
