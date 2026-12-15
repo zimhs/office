@@ -130,7 +130,7 @@ class GoogleCalendarTabTest(unittest.TestCase):
         self.assertIn("def _gc_run_sync_click", src)
         sync_fn = src.split("def sync_shinil_gmail_to_calendar", 1)[1].split("\ndef ", 1)[0]
         self.assertNotIn("_EV_MEM.pop", sync_fn)
-        self.assertIn("_retitle_mail_calendar_events", sync_fn)
+        self.assertNotIn("_retitle_mail_calendar_events", sync_fn)
         click = src.split("def _gc_run_sync_click", 1)[1].split("\ndef ", 1)[0]
         self.assertNotIn("st.rerun()", click)
         self.assertIn("_SYNC_BG.submit", click)
@@ -159,7 +159,7 @@ class GoogleCalendarTabTest(unittest.TestCase):
         self.assertIn("mini_month_weeks", src)
         self.assertIn("gc_board", src)
         self.assertIn("grid-template-columns: minmax(240px, 1.15fr)", src)
-        self.assertLess(panel.find("_gc_mac_panel()"), panel.find("_gc_task_panel()"))
+        self.assertLess(panel.find("_gc_task_panel()"), panel.find("_gc_mac_panel()"))
         self.assertIn("_gc_mac_panel", src)
         self.assertIn("_gc_task_panel", src)
         self.assertIn("_gc_mini_panel", src)
