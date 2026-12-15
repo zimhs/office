@@ -5834,6 +5834,17 @@ def _gc_mini_panel() -> None:
 
 def _gc_work_panel() -> None:
     """월간 달력 좌우에 할 일 목록·미리 알림을 둔다."""
+    # 끝난 연동을 먼저 받는다. 감시가 먼저 화면을 다시 그리면
+    # 결과가 버려지고 '연동 중…'이 그대로 남는다.
+    _gc_take_sync_result()
+    fut = _SYNC_STATE.get("fut")
+    if st.session_state.get("_gc_sync_busy") and (fut is None or fut.done()):
+        st.session_state["_gc_sync_busy"] = False
+        held = str(st.session_state.get("_gc_sync_msg") or "")
+        if held in {"", "연동 중…"}:
+            st.session_state["_gc_sync_msg"] = (
+                "연동이 중간에 끊겼습니다. 연동실행을 다시 누르세요."
+            )
     if st.session_state.get("_gc_sync_busy"):
         _gc_sync_watch()
     tasks, cal, rem = st.columns([1.15, 2.55, 1.15], gap="small")
