@@ -158,6 +158,7 @@ class GoogleCalendarTabTest(unittest.TestCase):
         self.assertIn("gc_md_", src)
         self.assertIn("mini_month_weeks", src)
         self.assertIn("[1.15, 2.55, 1.15]", src)
+        self.assertLess(panel.find("_gc_mac_panel()"), panel.find("_gc_task_panel()"))
         self.assertIn("_gc_mac_panel", src)
         self.assertIn("_gc_task_panel", src)
         self.assertIn("_gc_mini_panel", src)
