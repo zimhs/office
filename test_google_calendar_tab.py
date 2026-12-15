@@ -130,7 +130,7 @@ class GoogleCalendarTabTest(unittest.TestCase):
         self.assertIn("def _gc_run_sync_click", src)
         sync_fn = src.split("def sync_shinil_gmail_to_calendar", 1)[1].split("\ndef ", 1)[0]
         self.assertNotIn("_EV_MEM.pop", sync_fn)
-        self.assertNotIn("_retitle_mail_calendar_events", sync_fn)
+        self.assertIn("_retitle_mail_calendar_events", sync_fn)
         click = src.split("def _gc_run_sync_click", 1)[1].split("\ndef ", 1)[0]
         self.assertNotIn("st.rerun()", click)
         self.assertIn("_SYNC_BG.submit", click)
@@ -562,10 +562,15 @@ class GoogleCalendarGmailSyncTest(unittest.TestCase):
         self.assertIn("받은날: 2026-11-06", notes)
         self.assertIn("메일 열기:", notes)
         self.assertIn("tid1", notes)
-        self.assertEqual(gc.mail_event_title("납품"), "메일")
+        self.assertEqual(gc.mail_event_title("납품"), "납품")
+        self.assertEqual(gc.mail_event_title(""), "메일")
         self.assertEqual(
             gc.calendar_chip_label({"title": "[메일] Fwd: 구매발주", "description": "메일 열기: x"}),
-            "메일",
+            "Fwd: 구매발주",
+        )
+        self.assertEqual(
+            gc.calendar_chip_label({"title": "메일", "description": "제목: 견적 요청서\n메일 열기: x"}),
+            "견적 요청서",
         )
         self.assertEqual(gc.calendar_chip_label({"title": "미팅", "hhmm": "09:00"}), "09:00 미팅")
 
@@ -713,6 +718,17 @@ class GoogleCalendarGmailSyncTest(unittest.TestCase):
         )
         self.assertTrue(mail["server"])
         self.assertFalse(mail["writable"])
+        self.assertEqual(mail["title"], "메일")
+        named = gc._gc_memo_record(
+            {
+                "title": "메일",
+                "description": "제목: 발주서\n메일 열기: https://mail.google.com/mail",
+                "id": "e2",
+                "cal_id": "c",
+                "writable": True,
+            }
+        )
+        self.assertEqual(named["title"], "발주서")
 
     def test_memo_bind_script_is_not_stripped(self):
         with open("google_calendar_tab.py", encoding="utf-8") as f:
