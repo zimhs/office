@@ -740,8 +740,16 @@ def _gmail_header(headers: list | None, name: str) -> str:
     return ""
 
 
-def mail_event_title(_subject: str = "") -> str:
-    return GC_MAIL_CHIP_TITLE
+def mail_event_title(subject: str = "") -> str:
+    """일정 이름은 메일 제목. 제목이 없을 때만 '메일'."""
+    text = " ".join(str(subject or "").split()).strip()
+    if text.startswith("[메일]"):
+        text = text[len("[메일]") :].strip()
+    if not text or text == GC_MAIL_CHIP_TITLE:
+        return GC_MAIL_CHIP_TITLE
+    if len(text) > 80:
+        text = text[:79] + "…"
+    return text
 
 
 def is_mail_calendar_event(ev: dict | None) -> bool:
@@ -768,10 +776,11 @@ def mail_subject_from_event(ev: dict | None) -> str:
 
 
 def calendar_chip_label(ev: dict | None) -> str:
-    """칸에는 짧게. 메일은 '메일'만."""
+    """칸에는 짧게. 메일은 제목을 쓴다."""
     if is_mail_calendar_event(ev):
-        return GC_MAIL_CHIP_TITLE
-    title = str((ev or {}).get("title") or "").strip()
+        title = mail_event_title(mail_subject_from_event(ev))
+    else:
+        title = str((ev or {}).get("title") or "").strip()
     hhmm = str((ev or {}).get("hhmm") or "").strip()
     lab = ((hhmm + " ") if hhmm else "") + title
     if len(lab) > 14:
@@ -1210,17 +1219,18 @@ def _primary_writable_cal_id(cals: list[dict] | None = None) -> str:
     return "primary"
 
 
-def _retitle_mail_calendar_events(cal_id: str) -> int:
-    """이미 넣은 메일 일정의 칸 제목을 '메일'로 줄인다. 본문은 메모에 둔다."""
+def _retitle_mail_calendar_events(cal_id: str, *, limit: int = 40) -> int:
+    """이미 '메일'로만 올라간 일정에 메일 제목을 붙인다."""
     cid = str(cal_id or "").strip() or "primary"
     n = 0
     token = ""
-    for _ in range(20):
+    cap = max(1, int(limit or 40))
+    for _ in range(8):
         params: dict[str, Any] = {
             "privateExtendedProperty": "shinilMail=1",
-            "maxResults": "250",
+            "maxResults": "50",
             "singleEvents": "true",
-            "fields": "items(id,summary,description),nextPageToken",
+            "fields": "items(id,summary,description,extendedProperties/private),nextPageToken",
         }
         if token:
             params["pageToken"] = token
@@ -1234,20 +1244,29 @@ def _retitle_mail_calendar_events(cal_id: str) -> int:
         for it in data.get("items") or []:
             eid = str((it or {}).get("id") or "")
             summary = str((it or {}).get("summary") or "").strip()
-            if not eid or summary == GC_MAIL_CHIP_TITLE:
+            if not eid or (summary not in {"", GC_MAIL_CHIP_TITLE} and not summary.startswith("[메일]")):
                 continue
-            fields: dict[str, Any] = {"summary": GC_MAIL_CHIP_TITLE}
             desc = str((it or {}).get("description") or "")
-            sub = mail_subject_from_event(
-                {"title": summary, "description": desc}
-            )
-            if sub and f"제목: {sub}" not in desc:
+            priv = ((it or {}).get("extendedProperties") or {}).get("private") or {}
+            ev = {
+                "title": summary,
+                "description": desc,
+                "gmail_msg": str(priv.get("gmailMsgId") or ""),
+                "gmail_thread": str(priv.get("gmailThread") or ""),
+            }
+            sub = mail_event_title(mail_subject_from_event(ev) or gmail_subject_for_event(ev))
+            if sub == GC_MAIL_CHIP_TITLE:
+                continue
+            fields: dict[str, Any] = {"summary": sub}
+            if f"제목: {sub}" not in desc:
                 fields["description"] = f"제목: {sub}\n" + (desc.lstrip("\n") if desc else "")
             try:
                 patch_event(cid, eid, fields)
                 n += 1
             except Exception:
                 continue
+            if n >= cap:
+                return n
         token = str(data.get("nextPageToken") or "")
         if not token:
             break
@@ -1261,7 +1280,7 @@ def sync_shinil_gmail_to_calendar(
     limit: int = GC_MAIL_SYNC_BATCH,
     since: date | None = None,
 ) -> dict[str, Any]:
-    """신일가스 라벨 메일을 받은 날 종일 일정으로 넣고, 칸에는 '메일'만 보여 준다."""
+    """신일가스 라벨 메일을 받은 날 종일 일정으로 넣고, 칸 이름은 메일 제목으로 둔다."""
     labels = list_gmail_labels()
     lab = match_gmail_label(labels, label_name)
     if not lab:
@@ -1326,9 +1345,13 @@ def sync_shinil_gmail_to_calendar(
         added += 1
         chip = _event_chip(created, {"id": cid, "summary": "", "color": "#1a73e8", "writable": True})
         if chip:
-            chip["title"] = GC_MAIL_CHIP_TITLE
+            chip["title"] = mail_event_title(str(meta.get("subject") or chip.get("title") or ""))
             _gc_cache_add_event(day, chip, flush=False)
     _gc_save_disk_events()
+    try:
+        _retitle_mail_calendar_events(cid)
+    except Exception:
+        pass
     state["ids"] = done
     state["label"] = str(lab.get("name") or label_name)
     if since is not None:
@@ -3210,8 +3233,9 @@ def _gc_memo_record(ev: dict, *, need_auth: bool = False) -> dict:
     note = str(ev.get("description") or "")
     mail = is_mail_calendar_event(ev)
     if mail:
-        title = GC_MAIL_CHIP_TITLE
         sub = mail_subject_from_event(ev)
+        if sub:
+            title = sub
         if sub and f"제목: {sub}" not in note:
             note = f"제목: {sub}\n" + note.lstrip()
     ids = gmail_ids_from_event(ev) if mail else {}
@@ -3918,8 +3942,9 @@ def _render_event_memo_pop(ev: dict) -> None:
     note = str(ev.get("description") or "")
     sub = ""
     if is_mail_calendar_event(ev):
-        title = GC_MAIL_CHIP_TITLE
         sub = gmail_subject_for_event(ev)
+        if sub:
+            title = sub
         if sub and f"제목: {sub}" not in note:
             note = f"제목: {sub}\n" + note.lstrip()
     writable = bool(ev.get("writable"))
