@@ -1047,6 +1047,39 @@ def test_keep_mail_compose_when_letter_reattached():
     assert body3 == ""
 
 
+def test_editor_checkbox_sits_beside_old_price_and_groups():
+    from price_increase_tab import (
+        _PI_EDITOR_COLUMNS,
+        _items_df_for_editor,
+        _pi_apply_group_selection,
+        _pi_item_group,
+    )
+
+    df = _items_df_for_editor(
+        [
+            {"품목명": "N2 (kg, Bulk)", "기존단가": 310, "인상적용단가": 310, "선택": True},
+            {"품목명": "O2 (공업용, 40L)", "기존단가": 4000, "인상적용단가": 4000, "선택": True},
+        ]
+    )
+    cols = list(df.columns)
+    assert cols == _PI_EDITOR_COLUMNS
+    assert cols[cols.index("기존단가") + 1] == "선택"
+    assert _pi_item_group("N2 (kg, Bulk)") == "벌크"
+    assert _pi_item_group("Ar (LGC, 175L)") == "LGC"
+    assert _pi_item_group("N2 (UHP, 99.999%)") == "고순도"
+    assert _pi_item_group("O2 (공업용, 40L)") == "용기"
+    picked = _pi_apply_group_selection(
+        [
+            {"품목명": "N2 (kg, Bulk)", "기존단가": 310, "선택": True},
+            {"품목명": "O2 (공업용, 40L)", "기존단가": 4000, "선택": True},
+        ],
+        "벌크",
+        False,
+    )
+    assert picked[0]["선택"] is False
+    assert picked[1]["선택"] is True
+
+
 def test_editor_old_new_price_no_decimals():
     df = _items_df_for_editor(
         [{"품목명": "N2 (kg, Bulk)", "기존단가": 170.0, "인상적용단가": 200.0}]
