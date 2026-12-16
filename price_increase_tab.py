@@ -5014,9 +5014,50 @@ def _selected_items(items: list[dict]) -> list[dict]:
     return [it for it in (items or []) if bool(it.get("선택", True))]
 
 
-def _items_df_for_editor(items: list[dict]) -> pd.DataFrame:
-    """편집용 표: 선택 · 제품명 · 기존단가 · 직전6개월 월평균사용량 · 인상단가 · 비고.
+_PI_EDITOR_COLUMNS = [
+    "제품명",
+    "기존단가",
+    "선택",
+    "직전6개월 월평균사용량",
+    "인상단가",
+    "비고",
+]
 
+
+def _pi_item_group(name: str) -> str:
+    """품목명을 넣을 분류로 나눈다."""
+    n = str(name or "")
+    u = n.upper()
+    if "BULK" in u or "벌크" in n:
+        return "벌크"
+    if "LGC" in u:
+        return "LGC"
+    if "UHP" in u or "고순도" in n:
+        return "고순도"
+    if "MIX" in u or "혼합" in n:
+        return "혼합"
+    if "용기검사" in n:
+        return "용기검사"
+    if "공업용" in n or re.search(r"\d+\s*(?:L|KG)\b", u):
+        return "용기"
+    return "기타"
+
+
+def _pi_apply_group_selection(items: list[dict], group: str, on: bool) -> list[dict]:
+    """한 분류의 선택만 켠다/끈다. 다른 분류는 그대로 둔다."""
+    out: list[dict] = []
+    for it in _normalize_items_selection(items):
+        row = dict(it)
+        if _pi_item_group(str(row.get("품목명") or "")) == group:
+            row["선택"] = bool(on)
+        out.append(row)
+    return out
+
+
+def _items_df_for_editor(items: list[dict]) -> pd.DataFrame:
+    """편집용 표: 제품명 · 기존단가 · 선택 · 월평균 · 인상단가 · 비고.
+
+    선택은 기존단가 옆만. 제품명·기존단가는 고칠 수 있다.
     월평균사용량은 화면 참고용이며 공문(PDF/엑셀)에는 넣지 않는다.
     """
     rows = []
@@ -5026,19 +5067,17 @@ def _items_df_for_editor(items: list[dict]) -> pd.DataFrame:
         avg_u = float(it.get("월평균사용량") or 0)
         rows.append(
             {
-                "선택": bool(it.get("선택", True)),
                 "제품명": str(it.get("품목명") or ""),
                 "기존단가": int(round(old)),
+                "선택": bool(it.get("선택", True)),
                 "직전6개월 월평균사용량": avg_u,
                 "인상단가": int(round(new)),
                 "비고": str(it.get("비고") or ""),
             }
         )
     if not rows:
-        return pd.DataFrame(
-            columns=["선택", "제품명", "기존단가", "직전6개월 월평균사용량", "인상단가", "비고"]
-        )
-    return pd.DataFrame(rows)
+        return pd.DataFrame(columns=_PI_EDITOR_COLUMNS)
+    return pd.DataFrame(rows)[_PI_EDITOR_COLUMNS]
 
 
 def _items_from_editor_df(df: pd.DataFrame) -> list[dict]:
@@ -7206,19 +7245,48 @@ def _render_items_table(
         st.session_state[editor_key] = _normalize_items_selection(st.session_state[editor_key])
 
     cur_items = st.session_state[editor_key]
+    groups: list[str] = []
+    for it in cur_items:
+        if not str(it.get("품목명") or "").strip():
+            continue
+        group = _pi_item_group(str(it.get("품목명") or ""))
+        if group not in groups:
+            groups.append(group)
+    if groups:
+        st.caption("넣을 분류. 켜면 그 분류가 공문에 들어가고, 행 선택은 기존단가 옆에만 있습니다.")
+        applied = dict(st.session_state.get(f"{editor_key}_grp_applied") or {})
+        grow = st.columns(len(groups))
+        group_changed = False
+        for pos, group in enumerate(groups):
+            gkey = f"{editor_key}_grp_{group}"
+            if gkey not in st.session_state:
+                st.session_state[gkey] = applied.get(group, True)
+            with grow[pos]:
+                on = st.checkbox(group, key=gkey)
+            if group not in applied:
+                applied[group] = bool(on)
+            elif bool(applied.get(group)) != bool(on):
+                cur_items = _pi_apply_group_selection(cur_items, group, bool(on))
+                applied[group] = bool(on)
+                group_changed = True
+        st.session_state[f"{editor_key}_grp_applied"] = applied
+        if group_changed:
+            st.session_state[editor_key] = cur_items
+            _bump_editor_widget(editor_key)
     edit_df = _items_df_for_editor(cur_items)
 
     edited = st.data_editor(
         edit_df,
         column_config={
+            "제품명": st.column_config.TextColumn("제품명", width="medium", disabled=False),
+            "기존단가": st.column_config.NumberColumn(
+                "기존단가", min_value=0, format="%d", step=1, width="small", disabled=False
+            ),
             "선택": st.column_config.CheckboxColumn(
                 "선택",
+                help="이 품목을 공문에 넣을지. 기존단가 옆에서만 고릅니다.",
                 default=True,
                 width="small",
-            ),
-            "제품명": st.column_config.TextColumn("제품명", width="medium"),
-            "기존단가": st.column_config.NumberColumn(
-                "기존단가", min_value=0, format="%d", step=1, width="small"
             ),
             "직전6개월 월평균사용량": st.column_config.NumberColumn(
                 "직전6개월 월평균사용량",
@@ -7231,7 +7299,7 @@ def _render_items_table(
             ),
             "비고": st.column_config.TextColumn("비고", width="small"),
         },
-        column_order=["선택", "제품명", "기존단가", "직전6개월 월평균사용량", "인상단가", "비고"],
+        column_order=_PI_EDITOR_COLUMNS,
         num_rows="dynamic",
         hide_index=True,
         use_container_width=True,
@@ -7270,8 +7338,9 @@ def _render_items_table(
     if touched:
         result = _normalize_items_selection(list(st.session_state.get(editor_key) or []))
     else:
-        # 선택 해제를 세션에 다시 넣지 않는다. 넣으면 같은 클릭이 한 번 더 해제된다.
+        # 위젯이 받은 제품명·기존단가·선택을 다음 화면의 원본으로 둔다.
         result = _normalize_items_selection(_items_from_editor_df(edited))
+        st.session_state[editor_key] = result
     apply_note = str(st.session_state.get(f"{editor_key}_apply_note") or "").strip()
     chosen = _selected_items(result)
     if result:
@@ -7851,7 +7920,9 @@ def _collect_letter_kwargs(
     if not isinstance(send_date, date):
         send_date = date.today()
     letter_body = str(st.session_state.get(body_key) or _default_letter_body_text())
-    items_all = _normalize_items_selection(list(st.session_state.get(items_key) or []))
+    items_all = _pi_live_editor_items(
+        items_key, list(st.session_state.get(items_key) or [])
+    )
     items = _selected_items(items_all)
     letter_paras = _body_text_to_paras(letter_body)
     mail_body = _default_mail_body(client, effective_s, items)
