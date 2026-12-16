@@ -88,6 +88,8 @@ def test_letter_options_include_contact_names():
     assert "국제산업가스" in opts
     assert "김도엽이사님" in opts
     assert "김명현이사" in opts
+    scoped = list_clients_for_letter(sales, "김명현", mail)
+    assert scoped == ["국제산업가스", "금정종합가스"]
 
 
 def test_racool_alias_maps_to_sales_name_and_prices():
