@@ -1400,9 +1400,12 @@ def list_clients_for_letter(
     mail_df: pd.DataFrame | None = None,
     extra: str | list[str] = "",
 ) -> list[str]:
-    """개별 공문 거래처 검색: 매출 정식명 우선. 연락처 짧은 이름은 매출명으로 흡수."""
+    """개별 공문 거래처 검색: 담당자를 고르면 그 담당자 거래처만. 전체일 때만 연락처를 더한다."""
     sales_names = list_clients_for_staff(sales_df, staff)
     names = set(sales_names)
+    staff_scoped = bool(str(staff or "").strip() and str(staff).strip() != "전체")
+    if staff_scoped:
+        return sorted({_clean_client_label(n) for n in names if _clean_client_label(n)})
     # norm 집합으로 흡수 판단 — contacts×sales O(n·m) 스캔을 피한다.
     have_norm = {_norm_name(n) for n in names if _norm_name(n)}
     for one in list_mail_contact_names(mail_df if mail_df is not None else pd.DataFrame()):
@@ -7981,16 +7984,33 @@ def _render_include_letter_body_toggle() -> None:
     _render_include_letter_body_fields()
 
 
+def _pi_dashboard_staff() -> str:
+    """상단 필터에서 고른 담당자. 메일 탭 거래처 검색이 그 사람을 따른다."""
+    picked = st.session_state.get("dash_filter_staff")
+    if isinstance(picked, (list, tuple)) and picked:
+        return str(picked[0] or "").strip()
+    if isinstance(picked, str):
+        return picked.strip()
+    return ""
+
+
 def _render_single_client_picker(sales_df: pd.DataFrame, mail_df: pd.DataFrame) -> None:
     """거래처 검색·추가·삭제. 수신칸과 같은 화면에서 메일을 바로 넣는다."""
     st.session_state["_pi_mail_df_cache"] = mail_df
     st.session_state["_pi_sales_df_cache"] = sales_df
     staff_opts = ["전체"] + list_staff_options(sales_df)
+    dash_staff = _pi_dashboard_staff()
+    if dash_staff in staff_opts and st.session_state.get("_pi_staff_follow") != dash_staff:
+        st.session_state["pi_single_staff"] = dash_staff
+        st.session_state["_pi_staff_follow"] = dash_staff
     r1c1, r1c2, r1c3 = st.columns([1.0, 2.8, 1.0])
     with r1c1:
         staff = st.selectbox("담당자", staff_opts, key="pi_single_staff")
-    picked = _pi_selected_clients()
-    names = _pi_letter_name_cache(sales_df, staff, mail_df, picked)
+    names = _pi_letter_name_cache(sales_df, staff, mail_df, [])
+    allowed = set(names)
+    picked = [one for one in _pi_selected_clients() if one in allowed]
+    if list(st.session_state.get("pi_single_clients") or []) != picked:
+        st.session_state["pi_single_clients"] = picked
     with r1c2:
         opts, alias_of = _client_options_with_aliases(list(names))
         st.session_state["_pi_client_alias"] = alias_of
