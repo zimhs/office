@@ -2063,6 +2063,29 @@ def _write_price_adjust_table(ws, items: list[dict], effective: str) -> None:
     cell.font = Font(name="맑은 고딕", size=10)
     cell.alignment = Alignment(vertical="center")
     ws.row_dimensions[eff_row].height = 18
+    _pi_clear_other_effective_lines(ws, eff_row)
+
+
+def _pi_clear_other_effective_lines(ws, keep_row: int) -> None:
+    """양식에 박혀 있던 시행일자는 지운다. 지금 쓴 한 줄만 남긴다."""
+    last = int(getattr(ws, "max_row", None) or keep_row)
+    for row in range(1, last + 1):
+        if row == keep_row:
+            continue
+        hit = False
+        for col in range(1, 28):
+            value = ws.cell(row, col).value
+            if isinstance(value, str) and "시행" in value and "일자" in value:
+                hit = True
+                break
+        if not hit:
+            continue
+        _unmerge_row(ws, row)
+        for col in range(1, 28):
+            try:
+                ws.cell(row, col).value = None
+            except Exception:
+                pass
 
 
 def _fill_real_template_cells(
