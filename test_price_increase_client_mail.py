@@ -904,6 +904,28 @@ def test_hold_client_prefers_selected_over_stale_draft_name():
     assert "delete_hold_mail" in cancel
 
 
+def test_mail_body_keeps_final_text_and_drops_only_signature():
+    import price_increase_tab as m
+
+    letter = (
+        "발신: 신일가스 영업팀\n"
+        "수신: [거래처명] [담당자 성함/직함] 님\n\n"
+        "발신: 신일가스 영업팀 김혁수 과장\n\n"
+        "항상 당사를 믿고 아낌없는 성원을 보내주시는 귀사의 무궁한 발전을 기원합니다.\n"
+        "감사합니다."
+    )
+    signed = m._with_mail_signature(letter)
+    assert "Hyuksoo Kim" in signed
+    back = m._strip_mail_signature(signed)
+    assert back == letter.rstrip()
+    assert "김혁수 과장" in back
+    assert "감사합니다." in back
+    assert m._strip_mail_signature(letter) == letter.rstrip()
+    assert m._pi_compose_body_keep(letter, "") == letter.rstrip()
+    assert m._pi_compose_body_keep("", signed) == letter.rstrip()
+    assert m._pi_compose_body_keep("고친 최종본", signed) == "고친 최종본"
+
+
 def test_new_client_reloads_price_table():
     from price_increase_tab import _pi_reload_prices_for_client
 
