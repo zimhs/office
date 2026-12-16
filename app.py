@@ -7775,12 +7775,21 @@ def _dash_sent_letter_token():
             "drafts",
             "sent_log.jsonl",
         )
-        if os.path.isfile(path):
-            stt = os.stat(path)
-            return (int(stt.st_mtime), int(stt.st_size))
+        bits = []
+        plan = os.path.join(
+            os.path.dirname(os.path.abspath(__file__)),
+            "price_increase_plan_202612.json",
+        )
+        for one in (path, plan):
+            if os.path.isfile(one):
+                stt = os.stat(one)
+                bits.append((int(stt.st_mtime), int(stt.st_size)))
+            else:
+                bits.append((0, 0))
+        return tuple(bits)
     except OSError:
         pass
-    return (0, 0)
+    return ((0, 0), (0, 0))
 
 
 def _dash_pivot_cache_key(

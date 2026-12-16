@@ -2628,12 +2628,20 @@ def _sent_increase_items(letter_kwargs: Any) -> list[dict]:
         except (TypeError, ValueError):
             price = 0.0
         if name and price > 0:
-            out.append({"품목명": name, "인상적용단가": price})
+            one = {"품목명": name, "인상적용단가": price}
+            if it.get("기존확인"):
+                one["기존확인"] = True
+                try:
+                    one["기존단가"] = float(it.get("기존단가") or 0)
+                except (TypeError, ValueError):
+                    one["기존단가"] = 0.0
+            out.append(one)
     return out
 
 
 def sent_increase_price_rows(rows: list | None = None) -> list[dict]:
     """발송 성공한 인상단가. 같은 거래처·품목은 나중 공문이 이긴다."""
+    from_log = rows is None
     if rows is None:
         log_df = load_sent_log()
         rows = log_df.to_dict("records") if log_df is not None and not log_df.empty else []
@@ -2671,10 +2679,51 @@ def sent_increase_price_rows(rows: list | None = None) -> list[dict]:
                     "client": one_client,
                     "품목명": it["품목명"],
                     "인상적용단가": it["인상적용단가"],
+                    "기존단가": float(it.get("기존단가") or 0),
+                    "기존확인": bool(it.get("기존확인")),
                     "yyyymm": yyyymm,
                     "ts": ts,
                 }
+    if from_log:
+        sent_norms = set()
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            ok = row.get("ok")
+            if ok is False or str(ok).strip().lower() in {"0", "false", "no", "실패"}:
+                continue
+            if not str(row.get("date") or "").startswith("2026-11-26"):
+                continue
+            sent_norms.add(_norm_name(row.get("client")))
+        for plan in _load_nov26_plan_prices():
+            if _norm_name(plan.get("client")) not in sent_norms:
+                continue
+            key = (_norm_name(plan.get("client")), str(plan.get("품목명") or ""))
+            if not key[0] or not key[1] or key in best:
+                continue
+            best[key] = {
+                "client": str(plan.get("client") or ""),
+                "품목명": key[1],
+                "인상적용단가": float(plan.get("인상적용단가") or 0),
+                "기존단가": float(plan.get("기존단가") or 0),
+                "기존확인": True,
+                "yyyymm": int(plan.get("yyyymm") or 202612),
+                "ts": "2026-11-26T23:59:59",
+            }
     return list(best.values())
+
+
+def _load_nov26_plan_prices() -> list[dict]:
+    """11월 26일 공문에는 단가표가 없어서, 12월 인상안의 확정 단가를 쓴다."""
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "price_increase_plan_202612.json")
+    if not os.path.isfile(path):
+        return []
+    try:
+        with open(path, encoding="utf-8") as f:
+            data = json.load(f)
+    except (OSError, json.JSONDecodeError):
+        return []
+    return [row for row in data if isinstance(row, dict)]
 
 
 _LETTER_ITEM_ON_DASH = {"N2 (liter, Bulk)": "N2 (kg, Bulk)"}
@@ -2723,16 +2772,22 @@ def apply_sent_increase_to_unit_prices(
             for v in sales_df["거래처_원본"].dropna().astype(str).tolist()
             if _norm_name(v)
         }
-    by_item: dict[str, tuple[str, int, float]] = {}
+    by_item: dict[str, dict] = {}
     for row in letters:
         resolved = resolve_sales_client_name(row["client"], sales_df) or row["client"]
         if _norm_name(row["client"]) not in client_norms and _norm_name(resolved) not in client_norms:
             continue
         name = str(row["품목명"])
         prev = by_item.get(name)
-        if prev is not None and prev[0] > str(row.get("ts") or ""):
+        if prev is not None and str(prev.get("ts") or "") > str(row.get("ts") or ""):
             continue
-        by_item[name] = (str(row.get("ts") or ""), int(row["yyyymm"] or 0), float(row["인상적용단가"]))
+        by_item[name] = {
+            "ts": str(row.get("ts") or ""),
+            "yyyymm": int(row["yyyymm"] or 0),
+            "price": float(row["인상적용단가"]),
+            "old": float(row.get("기존단가") or 0),
+            "check_old": bool(row.get("기존확인")),
+        }
     if not by_item:
         return unit_price_df
     out = unit_price_df.copy()
@@ -2742,7 +2797,8 @@ def apply_sent_increase_to_unit_prices(
         for m in all_months
     ]
     needed = set()
-    for _ts, yyyymm, _price in by_item.values():
+    for info in by_item.values():
+        yyyymm = int(info.get("yyyymm") or 0)
         if not yyyymm:
             continue
         needed.add(f"{str(yyyymm)[2:4]}년 {int(str(yyyymm)[4:6]):02d}월")
@@ -2774,10 +2830,29 @@ def apply_sent_increase_to_unit_prices(
             return [alias]
         return []
 
-    for letter_name, (_ts, yyyymm, price) in by_item.items():
+    def _prior_price(item: str, yyyymm: int) -> float:
+        last = 0.0
+        for col in chron:
+            key = _dash_price_col_key(col)
+            if not key or key >= yyyymm:
+                break
+            if item not in out.index or col not in out.columns or pd.isna(out.at[item, col]):
+                continue
+            val = float(out.at[item, col])
+            if val > 0:
+                last = val
+        return last
+
+    for letter_name, info in by_item.items():
+        yyyymm = int(info.get("yyyymm") or 0)
+        price = float(info.get("price") or 0)
         if not yyyymm or price <= 0:
             continue
-        for item in _targets(letter_name):
+        targets = _targets(letter_name)
+        if info.get("check_old"):
+            old = float(info.get("old") or 0)
+            targets = [item for item in targets if abs(_prior_price(item, yyyymm) - old) <= 1.0]
+        for item in targets:
             seen_shipment = False
             for col in chron:
                 key = _dash_price_col_key(col)

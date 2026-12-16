@@ -1856,6 +1856,66 @@ def test_sent_letter_price_fills_months_without_shipment():
     assert out_dec.at["N2 (kg, Bulk)", "26년 12월"] == 250.0
     assert "27년 01월" not in out_dec.columns
 
+    checked = [
+        {
+            "ok": True,
+            "client": "한빛가스",
+            "ts": "2026-12-01T15:00:00",
+            "date": "2026-12-01",
+            "letter_kwargs": {
+                "effective": "2026-12-01",
+                "items": [
+                    {
+                        "선택": True,
+                        "품목명": "N2 (kg, Bulk)",
+                        "기존단가": 225,
+                        "인상적용단가": 265,
+                        "기존확인": True,
+                    }
+                ],
+            },
+        }
+    ]
+    out_ok = apply_sent_increase_to_unit_prices(
+        prices.loc[["N2 (kg, Bulk)"]],
+        qty.loc[["N2 (kg, Bulk)"]],
+        sales,
+        [2026],
+        months,
+        checked,
+    )
+    assert out_ok.at["N2 (kg, Bulk)", "26년 12월"] == 265.0
+    wrong_old = [
+        {
+            "ok": True,
+            "client": "한빛가스",
+            "ts": "2026-12-01T15:00:00",
+            "date": "2026-12-01",
+            "letter_kwargs": {
+                "effective": "2026-12-01",
+                "items": [
+                    {
+                        "선택": True,
+                        "품목명": "N2 (kg, Bulk)",
+                        "기존단가": 999,
+                        "인상적용단가": 265,
+                        "기존확인": True,
+                    }
+                ],
+            },
+        }
+    ]
+    out_skip = apply_sent_increase_to_unit_prices(
+        prices.loc[["N2 (kg, Bulk)"]],
+        qty.loc[["N2 (kg, Bulk)"]],
+        sales,
+        [2026],
+        months,
+        wrong_old,
+    )
+    assert out_skip.at["N2 (kg, Bulk)", "26년 11월"] == 225.0
+    assert "26년 12월" not in out_skip.columns or out_skip.at["N2 (kg, Bulk)", "26년 12월"] != 265.0
+
     mixed = pd.DataFrame({"거래처": ["한빛가스", "다른가스"]})
     out3 = apply_sent_increase_to_unit_prices(prices, qty, mixed, [2026], months, sent)
     assert "26년 12월" not in out3.columns
