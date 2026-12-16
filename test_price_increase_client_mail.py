@@ -1069,37 +1069,29 @@ def test_price_table_keeps_only_the_chosen_effective_date():
     assert "07월" not in found[0]
 
 
-def test_editor_checkbox_sits_beside_old_price_and_groups():
-    from price_increase_tab import (
-        _PI_EDITOR_COLUMNS,
-        _items_df_for_editor,
-        _pi_apply_group_selection,
-        _pi_item_group,
-    )
+def test_editor_checkbox_sits_left_of_name_and_old_price_is_optional():
+    import price_increase_tab as m
 
-    df = _items_df_for_editor(
-        [
-            {"품목명": "N2 (kg, Bulk)", "기존단가": 310, "인상적용단가": 310, "선택": True},
-            {"품목명": "O2 (공업용, 40L)", "기존단가": 4000, "인상적용단가": 4000, "선택": True},
-        ]
+    df = m._items_df_for_editor(
+        [{"품목명": "N2 (kg, Bulk)", "기존단가": 310, "인상적용단가": 330, "선택": True}]
     )
     cols = list(df.columns)
-    assert cols == _PI_EDITOR_COLUMNS
-    assert cols[cols.index("기존단가") + 1] == "선택"
-    assert _pi_item_group("N2 (kg, Bulk)") == "벌크"
-    assert _pi_item_group("Ar (LGC, 175L)") == "LGC"
-    assert _pi_item_group("N2 (UHP, 99.999%)") == "고순도"
-    assert _pi_item_group("O2 (공업용, 40L)") == "용기"
-    picked = _pi_apply_group_selection(
-        [
-            {"품목명": "N2 (kg, Bulk)", "기존단가": 310, "선택": True},
-            {"품목명": "O2 (공업용, 40L)", "기존단가": 4000, "선택": True},
-        ],
-        "벌크",
-        False,
+    assert cols == m._PI_EDITOR_COLUMNS
+    assert cols[0] == "선택"
+    assert cols[1] == "제품명"
+    shown = m._pi_price_preview_html(
+        [{"품목명": "N2 (kg, Bulk)", "기존단가": 310, "인상적용단가": 330}],
+        "2026-12-01",
+        include_old=False,
     )
-    assert picked[0]["선택"] is False
-    assert picked[1]["선택"] is True
+    assert "기존단가" not in shown
+    assert "인상단가" in shown
+    kept = m._pi_price_preview_html(
+        [{"품목명": "N2 (kg, Bulk)", "기존단가": 310, "인상적용단가": 330}],
+        "2026-12-01",
+        include_old=True,
+    )
+    assert "기존단가" in kept
 
 
 def test_editor_old_new_price_no_decimals():
