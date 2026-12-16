@@ -2586,6 +2586,229 @@ def _sent_log_df_from_rows(rows: list) -> pd.DataFrame:
     return out
 
 
+def _sent_increase_yyyymm(raw: Any, fallback: str = "") -> int:
+    """공문 시행일 또는 발송일을 202612 같은 달 키로."""
+    text = str(raw or fallback or "").strip()
+    found = re.search(r"(20\d{2})\s*[-./년]\s*(\d{1,2})", text)
+    if not found:
+        found = re.search(r"(\d{2})년\s*(\d{1,2})월", text)
+        if not found:
+            return 0
+        year = 2000 + int(found.group(1))
+        month = int(found.group(2))
+    else:
+        year = int(found.group(1))
+        month = int(found.group(2))
+    if month < 1 or month > 12:
+        return 0
+    return year * 100 + month
+
+
+def _sent_increase_items(letter_kwargs: Any) -> list[dict]:
+    kw = letter_kwargs
+    if isinstance(kw, str) and kw.strip():
+        try:
+            kw = json.loads(kw)
+        except json.JSONDecodeError:
+            return []
+    if not isinstance(kw, dict):
+        return []
+    items = kw.get("items") or []
+    if not isinstance(items, list):
+        return []
+    out = []
+    for it in items:
+        if not isinstance(it, dict):
+            continue
+        if it.get("선택") is False:
+            continue
+        name = str(it.get("품목명") or "").strip()
+        try:
+            price = float(it.get("인상적용단가") or 0)
+        except (TypeError, ValueError):
+            price = 0.0
+        if name and price > 0:
+            out.append({"품목명": name, "인상적용단가": price})
+    return out
+
+
+def sent_increase_price_rows(rows: list | None = None) -> list[dict]:
+    """발송 성공한 인상단가. 같은 거래처·품목은 나중 공문이 이긴다."""
+    if rows is None:
+        log_df = load_sent_log()
+        rows = log_df.to_dict("records") if log_df is not None and not log_df.empty else []
+    best: dict[tuple[str, str], dict] = {}
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        ok = row.get("ok")
+        if ok is False or str(ok).strip().lower() in {"0", "false", "no", "실패"}:
+            continue
+        client = str(row.get("client") or "").strip()
+        if not client:
+            continue
+        kw = row.get("letter_kwargs")
+        if isinstance(kw, str) and kw.strip():
+            try:
+                kw = json.loads(kw)
+            except json.JSONDecodeError:
+                kw = {}
+        eff = _sent_increase_yyyymm((kw or {}).get("effective") if isinstance(kw, dict) else "")
+        sent_m = _sent_increase_yyyymm("", str(row.get("date") or row.get("ts") or ""))
+        months = [m for m in (eff, sent_m) if m]
+        yyyymm = min(months) if months else 0
+        ts = str(row.get("ts") or row.get("date") or "")
+        for one_client in re.split(r"[,;]", client):
+            one_client = one_client.strip()
+            if not one_client:
+                continue
+            for it in _sent_increase_items(kw):
+                key = (_norm_name(one_client), it["품목명"])
+                prev = best.get(key)
+                if prev is not None and str(prev.get("ts") or "") > ts:
+                    continue
+                best[key] = {
+                    "client": one_client,
+                    "품목명": it["품목명"],
+                    "인상적용단가": it["인상적용단가"],
+                    "yyyymm": yyyymm,
+                    "ts": ts,
+                }
+    return list(best.values())
+
+
+_LETTER_ITEM_ON_DASH = {"N2 (liter, Bulk)": "N2 (kg, Bulk)"}
+
+
+def _dash_price_col_key(label: str) -> int:
+    found = re.search(r"(\d{2})년\s*(\d{1,2})월", str(label or ""))
+    if not found:
+        return 0
+    year = 2000 + int(found.group(1))
+    month = int(found.group(2))
+    if month < 1 or month > 12:
+        return 0
+    return year * 100 + month
+
+
+def apply_sent_increase_to_unit_prices(
+    unit_price_df: pd.DataFrame,
+    qty_df: pd.DataFrame,
+    sales_df: pd.DataFrame,
+    years,
+    all_months,
+    sent_rows: list | None = None,
+) -> pd.DataFrame:
+    """출고가 없는 달의 단가를 공문 인상단가로 채운다. 출고가 있으면 매출 단가를 유지한다."""
+    if unit_price_df is None or unit_price_df.empty:
+        return unit_price_df
+    if sales_df is None or sales_df.empty or "거래처" not in sales_df.columns:
+        return unit_price_df
+    client_names = {
+        str(v).strip() for v in sales_df["거래처"].dropna().astype(str).tolist() if str(v).strip()
+    }
+    if len(client_names) != 1:
+        return unit_price_df
+    letters = sent_increase_price_rows(sent_rows)
+    if not letters:
+        return unit_price_df
+    client_norms = {
+        _norm_name(v)
+        for v in sales_df["거래처"].dropna().astype(str).tolist()
+        if _norm_name(v)
+    }
+    if "거래처_원본" in sales_df.columns:
+        client_norms |= {
+            _norm_name(v)
+            for v in sales_df["거래처_원본"].dropna().astype(str).tolist()
+            if _norm_name(v)
+        }
+    by_item: dict[str, tuple[str, int, float]] = {}
+    for row in letters:
+        resolved = resolve_sales_client_name(row["client"], sales_df) or row["client"]
+        if _norm_name(row["client"]) not in client_norms and _norm_name(resolved) not in client_norms:
+            continue
+        name = str(row["품목명"])
+        prev = by_item.get(name)
+        if prev is not None and prev[0] > str(row.get("ts") or ""):
+            continue
+        by_item[name] = (str(row.get("ts") or ""), int(row["yyyymm"] or 0), float(row["인상적용단가"]))
+    if not by_item:
+        return unit_price_df
+    out = unit_price_df.copy()
+    chron = [
+        f"{str(yr)[2:]}년 {m}"
+        for yr in sorted(str(y) for y in years)
+        for m in all_months
+    ]
+    needed = set()
+    for _ts, yyyymm, _price in by_item.values():
+        if not yyyymm:
+            continue
+        needed.add(f"{str(yyyymm)[2:4]}년 {int(str(yyyymm)[4:6]):02d}월")
+    new_cols = [c for c in needed if c not in out.columns]
+    for col in new_cols:
+        out[col] = 0.0
+        if qty_df is not None and col not in qty_df.columns:
+            qty_df = qty_df.copy()
+            qty_df[col] = 0.0
+    chron = [c for c in chron if c in out.columns]
+    new_col_set = set(new_cols)
+    for col in chron:
+        if col not in new_col_set:
+            continue
+        prev = ""
+        for older in chron:
+            if older == col:
+                break
+            prev = older
+        if prev:
+            out[col] = out[prev]
+    index_names = {str(i) for i in out.index}
+
+    def _targets(letter_name: str) -> list[str]:
+        if letter_name in index_names:
+            return [letter_name]
+        alias = _LETTER_ITEM_ON_DASH.get(letter_name)
+        if alias and alias in index_names and letter_name not in index_names:
+            return [alias]
+        return []
+
+    for letter_name, (_ts, yyyymm, price) in by_item.items():
+        if not yyyymm or price <= 0:
+            continue
+        for item in _targets(letter_name):
+            seen_shipment = False
+            for col in chron:
+                key = _dash_price_col_key(col)
+                if not key or key < yyyymm:
+                    continue
+                qty = 0.0
+                if (
+                    qty_df is not None
+                    and item in qty_df.index
+                    and col in qty_df.columns
+                    and pd.notna(qty_df.at[item, col])
+                ):
+                    qty = float(qty_df.at[item, col])
+                if qty > 0:
+                    seen_shipment = True
+                    continue
+                if seen_shipment:
+                    continue
+                out.at[item, col] = float(price)
+    order = [
+        f"{str(yr)[2:]}년 {m}"
+        for yr in years
+        for m in reversed(list(all_months))
+        if f"{str(yr)[2:]}년 {m}" in out.columns
+    ]
+    rest = [c for c in out.columns if c not in order]
+    if order:
+        out = out[order + rest]
+    return out
+
+
 def load_sent_log() -> pd.DataFrame:
     """파일+이번 세션 기록을 항상 다시 읽는다. 캐시하면 발송 직후 이력이 비어 보인다."""
     cols = _sent_log_columns()

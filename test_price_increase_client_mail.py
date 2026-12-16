@@ -1775,3 +1775,87 @@ def test_letter_print_keeps_even_paragraph_gaps_and_centers_table():
     ]
     check(sheet(two))
     check(sheet(nine))
+
+
+def test_sent_letter_price_fills_months_without_shipment():
+    """발주가 없는 달에는 공문 인상단가를 단가표에 넣는다. 출고가 있는 달은 매출 단가를 유지한다."""
+    from price_increase_tab import apply_sent_increase_to_unit_prices
+
+    months = [f"{i:02d}월" for i in range(1, 13)]
+    prices = pd.DataFrame(
+        {"26년 11월": [225.0, 22000.0]},
+        index=["N2 (kg, Bulk)", "CO2 (공업용, 40kg)"],
+    )
+    qty = pd.DataFrame(
+        {"26년 11월": [10.0, 2.0]},
+        index=prices.index,
+    )
+    sales = pd.DataFrame({"거래처": ["한빛가스", "한빛가스"]})
+    sent = [
+        {
+            "ok": True,
+            "client": "한빛가스",
+            "ts": "2026-12-01T09:00:00",
+            "date": "2026-12-01",
+            "letter_kwargs": {
+                "effective": "2026-12-01",
+                "items": [
+                    {"선택": True, "품목명": "N2 (liter, Bulk)", "인상적용단가": 250},
+                    {"선택": True, "품목명": "CO2 (공업용, 40kg)", "인상적용단가": 24000},
+                    {"선택": False, "품목명": "Ar (일반)", "인상적용단가": 14000},
+                ],
+            },
+        }
+    ]
+    out = apply_sent_increase_to_unit_prices(prices, qty, sales, [2026], months, sent)
+    assert out.at["N2 (kg, Bulk)", "26년 11월"] == 225.0
+    assert out.at["N2 (kg, Bulk)", "26년 12월"] == 250.0
+    assert out.at["CO2 (공업용, 40kg)", "26년 12월"] == 24000.0
+    assert "Ar (일반)" not in out.index
+
+    shipped = prices.copy()
+    shipped["26년 12월"] = [225.0, 22000.0]
+    shipped["27년 01월"] = [260.0, 22000.0]
+    shipped["27년 02월"] = [260.0, 22000.0]
+    shipped_qty = qty.copy()
+    shipped_qty["26년 12월"] = [0.0, 0.0]
+    shipped_qty["27년 01월"] = [4.0, 0.0]
+    shipped_qty["27년 02월"] = [0.0, 0.0]
+    out2 = apply_sent_increase_to_unit_prices(
+        shipped, shipped_qty, sales, [2026, 2027], months, sent
+    )
+    assert out2.at["N2 (kg, Bulk)", "26년 12월"] == 250.0
+    assert out2.at["N2 (kg, Bulk)", "27년 01월"] == 260.0
+    assert out2.at["N2 (kg, Bulk)", "27년 02월"] == 260.0
+    assert out2.at["CO2 (공업용, 40kg)", "27년 01월"] == 24000.0
+    assert out2.at["CO2 (공업용, 40kg)", "27년 02월"] == 24000.0
+
+    jan_letter = [
+        {
+            "ok": True,
+            "client": "한빛가스",
+            "ts": "2026-12-09T09:00:00",
+            "date": "2026-12-09",
+            "letter_kwargs": {
+                "effective": "2027-01-01",
+                "items": [
+                    {"선택": True, "품목명": "N2 (kg, Bulk)", "인상적용단가": 250},
+                ],
+            },
+        }
+    ]
+    out_dec = apply_sent_increase_to_unit_prices(
+        prices.loc[["N2 (kg, Bulk)"]],
+        qty.loc[["N2 (kg, Bulk)"]],
+        sales,
+        [2026, 2027],
+        months,
+        jan_letter,
+    )
+    assert out_dec.at["N2 (kg, Bulk)", "26년 11월"] == 225.0
+    assert out_dec.at["N2 (kg, Bulk)", "26년 12월"] == 250.0
+    assert "27년 01월" not in out_dec.columns
+
+    mixed = pd.DataFrame({"거래처": ["한빛가스", "다른가스"]})
+    out3 = apply_sent_increase_to_unit_prices(prices, qty, mixed, [2026], months, sent)
+    assert "26년 12월" not in out3.columns

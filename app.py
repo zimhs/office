@@ -7765,6 +7765,24 @@ def load_uploaded_files_from_meta(file_meta, manual_map_token=None, parse_versio
     return _parse_sales_uploaded_tuples(file_tuples)
 
 
+def _dash_sent_letter_token():
+    """인상 공문 발송 기록이 바뀌면 거래처 단가 피벗을 다시 만든다."""
+    try:
+        path = os.path.join(
+            os.path.dirname(os.path.abspath(__file__)),
+            "uploaded_cache",
+            "price_increase",
+            "drafts",
+            "sent_log.jsonl",
+        )
+        if os.path.isfile(path):
+            stt = os.stat(path)
+            return (int(stt.st_mtime), int(stt.st_size))
+    except OSError:
+        pass
+    return (0, 0)
+
+
 def _dash_pivot_cache_key(
     selected_client,
     selected_staff,
@@ -7783,6 +7801,7 @@ def _dash_pivot_cache_key(
         str(end_date),
         sales_meta,
         manual_token,
+        _dash_sent_letter_token(),
     )
 
 
@@ -9499,6 +9518,14 @@ def _dash_compute_client_pivot_bundle(df_client_filtered, df_f, years, all_month
         df_client_filtered, years, all_months
     )
     sales_p, qty_p, unit_price_p = cached_tab3_pivots(df_f, years, all_months)
+    try:
+        from price_increase_tab import apply_sent_increase_to_unit_prices
+
+        unit_price_p = apply_sent_increase_to_unit_prices(
+            unit_price_p, qty_p, df_f, years, all_months
+        )
+    except Exception:
+        pass
     pivot_m_client = cached_get_yearly_monthly_pivot(
         df_client_filtered, all_months, years
     )
