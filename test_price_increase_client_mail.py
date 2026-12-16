@@ -904,6 +904,46 @@ def test_hold_client_prefers_selected_over_stale_draft_name():
     assert "delete_hold_mail" in cancel
 
 
+def test_hold_save_is_written_before_redraw_and_letter_poll_is_off():
+    import os
+    import tempfile
+    from unittest import mock
+
+    import price_increase_tab as pit
+
+    src = open("price_increase_tab.py", encoding="utf-8").read()
+    assert "run_every=timedelta(seconds=3)" not in src
+    assert "on_click=_pi_commit_hold_from_screen" in src
+    folder = tempfile.mkdtemp()
+    path = os.path.join(folder, "hold.json")
+    ss = {
+        "pi_mail_compose_subject": "제품가격 조정의 건",
+        "pi_mail_compose_body": "본문",
+        "pi_single_email": "a@b.com",
+        "pi_single_cc": "",
+        "pi_mail_draft": {"client": "대영가스상사", "staff": "김혁수"},
+        "_pi_left_pack": {
+            "client": "대영가스상사",
+            "staff": "김혁수",
+            "letter_kwargs": {},
+            "picked": ["대영가스상사"],
+            "pdf_name": "공문.pdf",
+        },
+        "pi_mail_attach_letter": False,
+    }
+    with (
+        mock.patch.object(pit.st, "session_state", ss),
+        mock.patch.object(pit, "_pi_selected_clients", return_value=["대영가스상사"]),
+        mock.patch.object(pit, "_pi_bind_manual_emails_to_selected"),
+    ):
+        pit._pi_commit_hold_from_screen(path)
+    rows = pit.load_hold_mail(path)
+    assert len(rows) == 1
+    assert rows[0]["client"] == "대영가스상사"
+    assert rows[0]["subject"] == "제품가격 조정의 건"
+    assert ss.get("pi_hold_show") is True
+
+
 def test_mail_subject_body_not_wiped_on_tab_restore():
     src = open("app.py", encoding="utf-8").read()
     fn = src.split("def _dash_is_pi_widget_key", 1)[1].split("def ", 1)[0]

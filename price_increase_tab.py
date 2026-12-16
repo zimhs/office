@@ -3197,6 +3197,65 @@ def save_compose_hold(
     return saved, False
 
 
+def _pi_commit_hold_from_screen(path: str | None = None) -> None:
+    """임시저장 버튼. 화면을 다시 그리기 전에 파일에 넣는다."""
+    if st.session_state.get("_pi_nav_blocked_now"):
+        return
+    subject = str(st.session_state.get("pi_mail_compose_subject") or "").strip()
+    body = _with_mail_signature(str(st.session_state.get("pi_mail_compose_body") or ""))
+    to_live, cc_live = compose_addrs_from_fields(
+        str(st.session_state.get("pi_single_email") or ""),
+        str(st.session_state.get("pi_single_cc") or ""),
+    )
+    draft = dict(st.session_state.get("pi_mail_draft") or {})
+    to_addr = to_live or join_recipient_emails([str(draft.get("to") or "")])
+    cc_addr = cc_live or join_recipient_emails([str(draft.get("cc") or "")])
+    if not subject and not to_addr:
+        st.session_state["pi_hold_save_error"] = "임시저장하려면 메일 제목 또는 수신자를 입력하세요."
+        return
+    st.session_state.pop("pi_hold_save_error", None)
+    pack = dict(st.session_state.get("_pi_left_pack") or {})
+    letter_kwargs = _pi_json_ready(dict(pack.get("letter_kwargs") or {}))
+    edit_id = str(st.session_state.get("pi_hold_editing_id") or "").strip()
+    picked_now = _pi_selected_clients() or _norm_client_list(pack.get("picked"))
+    if to_addr and picked_now:
+        _pi_bind_manual_emails_to_selected(to_addr, picked_now, note="임시저장 수동수신")
+    hold_client = resolve_hold_client(
+        client=str(pack.get("client") or draft.get("client") or ""),
+        letter_kwargs=letter_kwargs if isinstance(letter_kwargs, dict) else {},
+        to=to_addr,
+        picked=picked_now,
+    )
+    saved, updated = save_compose_hold(
+        edit_id=edit_id,
+        subject=subject,
+        body=body,
+        to=to_addr,
+        cc=cc_addr or str(draft.get("cc") or ""),
+        client=hold_client,
+        staff=str(draft.get("staff") or pack.get("staff") or ""),
+        attach_letter=bool(st.session_state.get("pi_mail_attach_letter")),
+        pdf_name=str(pack.get("pdf_name") or draft.get("pdf_name") or "공문.pdf"),
+        letter_kwargs=letter_kwargs if isinstance(letter_kwargs, dict) else {},
+        picked=picked_now,
+        path=path,
+    )
+    if updated:
+        draft_now = dict(st.session_state.get("pi_mail_draft") or {})
+        draft_now["hold_id"] = str(saved.get("id") or edit_id)
+        draft_now["subject"] = str(saved.get("subject") or "")
+        draft_now["body"] = _strip_mail_signature(str(saved.get("body") or ""))
+        st.session_state["pi_mail_draft"] = draft_now
+        st.session_state["pi_hold_editing_id"] = str(saved.get("id") or edit_id)
+        save_compose_live(draft_now)
+    else:
+        st.session_state.pop("pi_hold_editing_id", None)
+    st.session_state["pi_fresh_mail"] = True
+    st.session_state["pi_hold_rev"] = int(st.session_state.get("pi_hold_rev") or 0) + 1
+    st.session_state["pi_hold_flash"] = hold_mail_label(saved)
+    st.session_state["pi_hold_show"] = True
+
+
 def client_names_for_emails(raw: str, mail_df: pd.DataFrame | None = None) -> str:
     """수신 메일로 연락처의 거래처 이름을 찾는다."""
     emails = {e.lower() for e in split_email_addrs(raw)}
@@ -5364,21 +5423,6 @@ def _pi_apply_open_letter_file(body_key: str, letters: list[dict[str, str]], tok
     return True
 
 
-@st.fragment(run_every=timedelta(seconds=3))
-def _pi_watch_letter_book(body_key: str) -> None:
-    """제목 파일이 저장되면 대시보드 제목·본문을 다시 읽는다."""
-    token = _pi_letter_book_token()
-    prev = st.session_state.get("_pi_letter_book_seen")
-    if prev == token:
-        return
-    st.session_state["_pi_letter_book_seen"] = token
-    if prev is None:
-        return
-    letters = _pi_price_letter_choices()
-    _pi_apply_open_letter_file(body_key, letters, token)
-    st.rerun()
-
-
 def _default_doc_no(client: str = "") -> str:
     return _format_doc_no(client, "")
 
@@ -6941,6 +6985,7 @@ def _render_pi_left_mail_compose(*, smtp_cfg: dict) -> None:
             "다시 임시저장" if editing_hold else "임시저장",
             use_container_width=True,
             key="pi_mail_inline_hold",
+            on_click=_pi_commit_hold_from_screen,
         )
     with c3:
         can_send = bool(to_addr and smtp_cfg.get("ready"))
@@ -7019,54 +7064,11 @@ def _render_pi_left_mail_compose(*, smtp_cfg: dict) -> None:
             except Exception as e:
                 _set_pi_send_flash(ok=False, msg=f"발송 오류: {e}", to_addr=to_addr)
     elif do_hold and not st.session_state.get("_pi_nav_blocked_now"):
-        subject = str(st.session_state.get("pi_mail_compose_subject") or "").strip()
-        body = _with_mail_signature(str(st.session_state.get("pi_mail_compose_body") or ""))
-        if not subject and not to_addr:
-            st.error("임시저장하려면 메일 제목 또는 수신자를 입력하세요.")
+        hold_err = st.session_state.pop("pi_hold_save_error", None)
+        if hold_err:
+            st.error(str(hold_err))
         else:
-            pack = dict(st.session_state.get("_pi_left_pack") or {})
-            letter_kwargs = _pi_json_ready(dict(pack.get("letter_kwargs") or {}))
-            edit_id = str(st.session_state.get("pi_hold_editing_id") or "").strip()
-            picked_now = _pi_selected_clients() or _norm_client_list(pack.get("picked"))
-            if to_addr and picked_now:
-                _pi_bind_manual_emails_to_selected(
-                    to_addr, picked_now, note="임시저장 수동수신"
-                )
-            hold_client = resolve_hold_client(
-                client=str(pack.get("client") or client or ""),
-                letter_kwargs=letter_kwargs,
-                to=to_addr,
-                picked=picked_now,
-            )
-            saved, updated = save_compose_hold(
-                edit_id=edit_id,
-                subject=subject,
-                body=body,
-                to=to_addr,
-                cc=str(draft.get("cc") or ""),
-                client=hold_client,
-                staff=staff,
-                attach_letter=bool(attach_letter),
-                pdf_name=str(pack.get("pdf_name") or pdf_name or "공문.pdf"),
-                # 첨부 off여도 공문 입력은 남겨 수정 시 양식을 복원한다
-                letter_kwargs=letter_kwargs,
-                picked=picked_now,
-            )
-            if updated:
-                draft_now = dict(st.session_state.get("pi_mail_draft") or {})
-                draft_now["hold_id"] = str(saved.get("id") or edit_id)
-                draft_now["subject"] = str(saved.get("subject") or "")
-                draft_now["body"] = _strip_mail_signature(str(saved.get("body") or ""))
-                st.session_state["pi_mail_draft"] = draft_now
-                st.session_state["pi_hold_editing_id"] = str(saved.get("id") or edit_id)
-                save_compose_live(draft_now)
-            else:
-                st.session_state.pop("pi_hold_editing_id", None)
-            # 임시저장·다시 임시저장 뒤 거래처를 새로 고르면 이전 수신이 남지 않게 한다.
-            st.session_state["pi_fresh_mail"] = True
-            st.session_state["pi_hold_rev"] = int(st.session_state.get("pi_hold_rev") or 0) + 1
-            st.session_state["pi_hold_flash"] = hold_mail_label(saved)
-            st.session_state["pi_hold_show"] = True
+            # 목록은 다른 칸이라, 저장은 버튼 콜백에서 이미 끝났고 여기서 화면 전체를 다시 연다.
             _pi_rerun(full=True)
     elif do_cancel and not st.session_state.get("_pi_nav_blocked_now"):
         edit_id = str(st.session_state.get("pi_hold_editing_id") or "").strip()
@@ -9009,9 +9011,6 @@ def _render_pi_right_letter_form() -> None:
         price_df = pd.DataFrame()
 
     st.markdown("##### 공문 입력")
-    # 양식을 연 뒤에만 파일 감시. 상시 run_every는 상단 달리기 아이콘을 반복한다.
-    if st.session_state.get("pi_letter_src") or st.session_state.get("_pi_letter_src_applied"):
-        _pi_watch_letter_book(body_key)
     _render_include_letter_body_fields()
     m1, m2 = st.columns(2)
     with m1:
