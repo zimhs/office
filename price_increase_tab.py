@@ -5464,13 +5464,26 @@ def _with_mail_signature(body: str) -> str:
 
 
 def _strip_mail_signature(body: str) -> str:
-    """본문에서 서명 블록을 빼 본문만 남김."""
-    text = str(body or "")
-    for marker in ("------------------------------------------------", "김혁수 과장", "김혁수"):
-        i = text.find(marker)
-        if i >= 0:
-            return text[:i].rstrip()
-    return text.rstrip()
+    """붙인 서명 블록만 뺀다. 본문 안의 '김혁수 과장'은 최종본이므로 자르지 않는다."""
+    text = str(body or "").replace("\r\n", "\n").rstrip()
+    sig = PI_MAIL_SIGNATURE.strip()
+    if sig and text.endswith(sig):
+        return text[: -len(sig)].rstrip()
+    marker = "\n------------------------------------------------\n"
+    idx = text.rfind(marker)
+    if idx >= 0 and "Hyuksoo Kim" in text[idx:]:
+        return text[:idx].rstrip()
+    if text.startswith("------------------------------------------------") and "Hyuksoo Kim" in text:
+        return ""
+    return text
+
+
+def _pi_compose_body_keep(current: str, saved: str) -> str:
+    """작성 칸의 최종본을 유지한다. 칸이 비었을 때만 저장된 본문을 되돌린다."""
+    cur = _strip_mail_signature(current)
+    if cur.strip():
+        return cur
+    return _strip_mail_signature(saved)
 
 
 def _signature_html() -> str:
@@ -6619,10 +6632,14 @@ def _pi_mail_compose_dialog() -> None:
     _render_compose_addr_lines(to_addr=to_addr, cc_addr=cc_addr)
     if "pi_mail_compose_subject" not in st.session_state:
         st.session_state["pi_mail_compose_subject"] = str(draft.get("subject") or "")
-    cur_body = str(st.session_state.get("pi_mail_compose_body") or draft.get("body") or "")
-    stripped = _strip_mail_signature(cur_body)
-    if stripped != cur_body:
-        st.session_state["pi_mail_compose_body"] = stripped
+    kept = _pi_compose_body_keep(
+        str(st.session_state.get("pi_mail_compose_body") or ""),
+        str(draft.get("body") or ""),
+    )
+    if "pi_mail_compose_body" not in st.session_state or (
+        not str(st.session_state.get("pi_mail_compose_body") or "").strip() and kept.strip()
+    ):
+        st.session_state["pi_mail_compose_body"] = kept
     st.text_input(
         "메일 제목",
         key="pi_mail_compose_subject",
@@ -6954,15 +6971,14 @@ def _render_pi_left_mail_compose(*, smtp_cfg: dict) -> None:
     _pi_seed_compose_widgets_from_draft(draft)
     if "pi_mail_compose_subject" not in st.session_state:
         st.session_state["pi_mail_compose_subject"] = str(draft.get("subject") or "")
-    if "pi_mail_compose_body" not in st.session_state:
-        st.session_state["pi_mail_compose_body"] = _strip_mail_signature(str(draft.get("body") or ""))
-    cur_body = str(st.session_state.get("pi_mail_compose_body") or draft.get("body") or "")
-    stripped = _strip_mail_signature(cur_body)
-    if stripped != cur_body or not str(st.session_state.get("pi_mail_compose_body") or "").strip():
-        if stripped.strip() or str(draft.get("body") or "").strip():
-            st.session_state["pi_mail_compose_body"] = stripped or _strip_mail_signature(
-                str(draft.get("body") or "")
-            )
+    kept = _pi_compose_body_keep(
+        str(st.session_state.get("pi_mail_compose_body") or ""),
+        str(draft.get("body") or ""),
+    )
+    if "pi_mail_compose_body" not in st.session_state or (
+        not str(st.session_state.get("pi_mail_compose_body") or "").strip() and kept.strip()
+    ):
+        st.session_state["pi_mail_compose_body"] = kept
     st.text_input(
         "메일 제목",
         key="pi_mail_compose_subject",
