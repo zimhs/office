@@ -406,6 +406,39 @@ def test_compose_live_survives_reload():
     assert m.load_compose_live(path) == {}
 
 
+def test_hold_edit_keeps_later_final_body():
+    import price_increase_tab as m
+
+    short = "수신: 관련부서\n발신: 신일가스 영업팀"
+    final = (
+        "수신: [거래처명] [담당자 성함/직함] 님\n"
+        "발신: 신일가스 영업팀 김혁수 과장\n\n"
+        "항상 당사를 믿고 아낌없는 성원을 보내주시는 귀사의 무궁한 발전을 기원합니다.\n"
+        "감사합니다."
+    )
+    assert m._pi_hold_edit_body(
+        short + "\n\n" + m.PI_MAIL_SIGNATURE,
+        hold_id="hold1",
+        subject="[신일가스] 제품가격 조정의 건",
+        client="대영가스상사",
+        live={"hold_id": "hold1", "subject": "[신일가스] 제품가격 조정의 건", "client": "대영가스상사", "body": final},
+    ) == final
+    assert m._pi_hold_edit_body(
+        final,
+        hold_id="hold1",
+        subject="[신일가스] 제품가격 조정의 건",
+        client="대영가스상사",
+        live={"hold_id": "hold1", "body": short},
+    ) == final
+    assert m._pi_hold_edit_body(
+        short,
+        hold_id="hold1",
+        subject="[신일가스] 제품가격 조정의 건",
+        client="대영가스상사",
+        live={"hold_id": "other", "subject": "다른 메일", "client": "다른곳", "body": final},
+    ) == short
+
+
 def test_hold_edit_opens_in_mail_compose():
     import os
     import tempfile

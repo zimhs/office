@@ -4616,7 +4616,12 @@ def _consume_hold_edit_open() -> None:
     subject = str(pending.get("subject") or "").strip()
     if subject == "(제목 없음)":
         subject = ""
-    body = _strip_mail_signature(str(pending.get("body") or ""))
+    body = _pi_hold_edit_body(
+        str(pending.get("body") or ""),
+        hold_id=hold_id,
+        subject=subject,
+        client=str(pending.get("client") or "").strip(),
+    )
     to_addr = str(pending.get("to") or "")
     cc_addr = str(pending.get("cc") or "")
     client = str(pending.get("client") or "").strip()
@@ -5484,6 +5489,31 @@ def _pi_compose_body_keep(current: str, saved: str) -> str:
     if cur.strip():
         return cur
     return _strip_mail_signature(saved)
+
+
+def _pi_hold_edit_body(
+    hold_body: str,
+    *,
+    hold_id: str,
+    subject: str,
+    client: str,
+    live: dict | None = None,
+) -> str:
+    """수정으로 열 때 임시저장 본문과 그 뒤 쓴 최종본 중 긴 쪽을 남긴다."""
+    saved = _strip_mail_signature(hold_body)
+    row = live if isinstance(live, dict) else load_compose_live()
+    later = _strip_mail_signature(str(row.get("body") or ""))
+    if not later.strip():
+        return saved
+    same_hold = bool(str(hold_id or "").strip()) and str(row.get("hold_id") or "") == str(hold_id)
+    same_mail = (
+        str(row.get("subject") or "").strip() == str(subject or "").strip()
+        and str(row.get("client") or "").strip() == str(client or "").strip()
+        and bool(str(subject or "").strip() or str(client or "").strip())
+    )
+    if (same_hold or same_mail) and len(later.strip()) > len(saved.strip()):
+        return later
+    return saved
 
 
 def _signature_html() -> str:
@@ -6934,8 +6964,8 @@ def _pi_keep_compose_on_tab_leave() -> None:
         (function(){
           var d;
           try { d = window.parent.document; } catch (e) { return; }
-          if (!d || d.__piComposeKeep) return;
-          d.__piComposeKeep = true;
+          if (!d || d.__piComposeKeep2) return;
+          d.__piComposeKeep2 = true;
           function mailField(t){
             if (!t) return false;
             var label = t.getAttribute('aria-label') || '';
@@ -6943,7 +6973,8 @@ def _pi_keep_compose_on_tab_leave() -> None:
           }
           d.addEventListener('pointerdown', function(ev){
             var el = ev.target;
-            if (!el || !el.closest || !el.closest('[role="tab"]')) return;
+            if (!el || !el.closest) return;
+            if (!el.closest('[role="tab"]') && !el.closest('button')) return;
             var active = d.activeElement;
             if (mailField(active) && typeof active.blur === 'function') active.blur();
           }, true);
