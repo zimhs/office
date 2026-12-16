@@ -1047,6 +1047,28 @@ def test_keep_mail_compose_when_letter_reattached():
     assert body3 == ""
 
 
+def test_price_table_keeps_only_the_chosen_effective_date():
+    import openpyxl
+    import price_increase_tab as m
+
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws["C39"] = "                           • 시행 일자 : 2026년 07월 01일 출고분부터"
+    m._write_price_adjust_table(
+        ws,
+        [{"품목명": "N2 (liter, Bulk)", "기존단가": 300, "인상적용단가": 310, "비고": ""}],
+        "2026-12-01",
+    )
+    found = []
+    for row in ws.iter_rows(min_row=1, max_row=ws.max_row, max_col=10):
+        for cell in row:
+            if isinstance(cell.value, str) and "시행" in cell.value and "일자" in cell.value:
+                found.append(cell.value)
+    assert len(found) == 1
+    assert "12월 01일" in found[0]
+    assert "07월" not in found[0]
+
+
 def test_editor_checkbox_sits_beside_old_price_and_groups():
     from price_increase_tab import (
         _PI_EDITOR_COLUMNS,
