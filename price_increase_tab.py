@@ -4944,6 +4944,11 @@ def _pi_rename_liter_bulk_items(items: list[dict], price_df: pd.DataFrame) -> li
     return out
 
 
+def _pi_reload_prices_for_client(prev_client: str, client: str, *, restoring: bool) -> bool:
+    """다른 거래처를 고르면 매출 단가표를 다시 채운다. 임시저장 복원 중에는 그대로 둔다."""
+    return bool(str(client or "").strip()) and not restoring and str(prev_client or "") != str(client or "")
+
+
 def _init_items_from_prices(client: str, price_df: pd.DataFrame, pct: float = 0.0) -> list[dict]:
     """거래처 선택 시: 거래 품목명 + 마지막 거래 단가. 인상단가는 일단 동일(계산 UI에서 적용)."""
     del pct  # 공문·초기표에 %를 자동 반영하지 않음
@@ -9070,12 +9075,17 @@ def _render_pi_right_letter_form() -> None:
 
     _render_pi_letter_body_box(body_key)
 
-    include_price = st.checkbox(
+    if "pi_include_price" not in st.session_state:
+        st.session_state["pi_include_price"] = True
+    st.checkbox(
         "2. 단가적용 포함 (선택)",
-        value=bool(st.session_state.get("pi_include_price", True)),
         key="pi_include_price",
+        help="끄면 공문·메일에 단가표가 들어가지 않습니다. 표는 그대로 보입니다.",
     )
-    if include_price:
+    if not client:
+        st.info("거래처를 선택하면 매출 단가표가 채워집니다.")
+        items = []
+    else:
         items = _render_items_table(
             editor_key=items_key or "pi_items_none",
             items=list(st.session_state.get(items_key) or []),
@@ -9087,9 +9097,7 @@ def _render_pi_right_letter_form() -> None:
             st.session_state.get(f"{items_key}_pct", st.session_state.get(pct_key, 5.0))
         )
         if not items:
-            st.info("품목이 비어 있으면 단가표 없이 본문만 발송됩니다.")
-    else:
-        items = list(st.session_state.get(items_key) or [])
+            st.info("이 거래처의 매출 단가를 찾지 못했습니다. 표를 직접 입력하거나 ‘매출 최종단가 다시 불러오기’를 누르세요.")
 
     prev = dict(st.session_state.get("_pi_left_pack") or {})
     if prev and items_key and body_key:
@@ -9154,7 +9162,14 @@ def render_price_increase_tab(sales_df: pd.DataFrame, latest_update_str: str = "
                 st.session_state[pct_key] = 5.0
             items_key = _items_key(client)
             restoring_hold = isinstance(st.session_state.get("pi_hold_letter_restore"), dict)
-            if items_key not in st.session_state:
+            prev_price_client = str(st.session_state.get("pi_last_client") or "")
+            if _pi_reload_prices_for_client(prev_price_client, client, restoring=restoring_hold):
+                st.session_state[items_key] = _init_items_from_prices(
+                    client, price_df, st.session_state[pct_key]
+                )
+                st.session_state["pi_include_price"] = True
+                _bump_editor_widget(items_key)
+            elif items_key not in st.session_state:
                 st.session_state[items_key] = _init_items_from_prices(
                     client, price_df, st.session_state[pct_key]
                 )

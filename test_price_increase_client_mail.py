@@ -904,6 +904,16 @@ def test_hold_client_prefers_selected_over_stale_draft_name():
     assert "delete_hold_mail" in cancel
 
 
+def test_new_client_reloads_price_table():
+    from price_increase_tab import _pi_reload_prices_for_client
+
+    assert _pi_reload_prices_for_client("", "대영가스상사", restoring=False) is True
+    assert _pi_reload_prices_for_client("대영가스상사", "대영가스상사", restoring=False) is False
+    assert _pi_reload_prices_for_client("일광잉크페인트", "대영가스상사", restoring=False) is True
+    assert _pi_reload_prices_for_client("일광잉크페인트", "대영가스상사", restoring=True) is False
+    assert _pi_reload_prices_for_client("", "", restoring=False) is False
+
+
 def test_hold_save_is_written_before_redraw_and_letter_poll_is_off():
     import os
     import tempfile
