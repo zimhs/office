@@ -1069,6 +1069,28 @@ def test_price_table_keeps_only_the_chosen_effective_date():
     assert "07월" not in found[0]
 
 
+def test_mail_client_pink_is_per_staff_and_can_clear():
+    """분홍 표시는 담당자별로 넣고 뺄 수 있다."""
+    import tempfile
+    from pathlib import Path
+
+    import price_increase_tab as m
+
+    with tempfile.TemporaryDirectory() as td:
+        path = str(Path(td) / "client_pink.json")
+        kept = m._pi_set_client_pink("김혁수", ["경민산업", "경민산업", ""], True, path=path)
+        assert kept == ["경민산업"]
+        m._pi_set_client_pink("김명현", ["다른회사"], True, path=path)
+        assert m._pi_client_pink_names("김혁수", path=path) == {"경민산업"}
+        assert m._pi_client_pink_names("김명현", path=path) == {"다른회사"}
+        m._pi_set_client_pink("김혁수", ["경민산업"], False, path=path)
+        assert m._pi_client_pink_names("김혁수", path=path) == set()
+        assert m._pi_client_pink_names("김명현", path=path) == {"다른회사"}
+    src = open("price_increase_tab.py", encoding="utf-8").read()
+    assert "st-key-pi_mail_client_box" in src
+    assert src.count("_pi_paint_mail_client_pink(") == 2
+
+
 def test_mail_staff_clients_survive_leaving_the_tab():
     """다른 탭을 다녀오면 담당자 위젯이 지워져도 그 사람 거래처만 남긴다."""
     import price_increase_tab as m

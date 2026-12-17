@@ -42,6 +42,7 @@ PI_SMTP_LOCAL = os.path.join(PI_DIR, "smtp_local.toml")
 PI_TEMPLATE = os.path.join(PI_DIR, "공문양식.xlsx")
 PI_DRAFTS = os.path.join(PI_DIR, "drafts")
 PI_SENT_LOG = os.path.join(PI_DRAFTS, "sent_log.jsonl")
+PI_CLIENT_PINK = os.path.join(PI_DRAFTS, "client_pink.json")
 PI_HOLD_MAIL = os.path.join(PI_DRAFTS, "hold_mail.json")
 PI_COMPOSE_LIVE = os.path.join(PI_DRAFTS, "compose_live.json")
 PI_UI_BUILD = "2026-09-14 · 단가표안정"
@@ -8508,6 +8509,120 @@ def _pi_staff_widget_value(
     return None
 
 
+def _pi_load_client_pink(path: str | None = None) -> dict[str, list[str]]:
+    """담당자별 분홍 표시 거래처. 메일탭 거래처 칸에서만 쓴다."""
+    target = path or PI_CLIENT_PINK
+    if not target or not os.path.isfile(target):
+        return {}
+    try:
+        with open(target, encoding="utf-8") as f:
+            raw = json.load(f)
+    except Exception:
+        return {}
+    if not isinstance(raw, dict):
+        return {}
+    out: dict[str, list[str]] = {}
+    for staff, names in raw.items():
+        key = str(staff or "").strip()
+        if not key or not isinstance(names, list):
+            continue
+        cleaned = []
+        seen: set[str] = set()
+        for name in names:
+            one = _clean_client_label(name)
+            if one and one not in seen:
+                seen.add(one)
+                cleaned.append(one)
+        if cleaned:
+            out[key] = cleaned
+    return out
+
+
+def _pi_client_pink_names(staff: str, path: str | None = None) -> set[str]:
+    data = _pi_load_client_pink(path)
+    return set(data.get(str(staff or "").strip() or "전체") or [])
+
+
+def _pi_set_client_pink(staff: str, names: list[str], on: bool, path: str | None = None) -> list[str]:
+    """이 담당자의 거래처에 엷은 분홍을 넣거나 뺀다."""
+    key = str(staff or "").strip() or "전체"
+    target = path or PI_CLIENT_PINK
+    data = _pi_load_client_pink(target)
+    current = list(data.get(key) or [])
+    seen = set(current)
+    for name in names or []:
+        one = _clean_client_label(name)
+        if not one:
+            continue
+        if on and one not in seen:
+            current.append(one)
+            seen.add(one)
+        elif not on and one in seen:
+            current = [item for item in current if item != one]
+            seen.discard(one)
+    if current:
+        data[key] = current
+    else:
+        data.pop(key, None)
+    _ensure_dirs()
+    folder = os.path.dirname(target)
+    if folder:
+        os.makedirs(folder, exist_ok=True)
+    with open(target, "w", encoding="utf-8") as f:
+        json.dump(data, f, ensure_ascii=False, indent=2)
+    return current
+
+
+def _pi_paint_mail_client_pink(names: list[str]) -> None:
+    """메일탭 거래처 드롭다운·선택 칩만 엷은 분홍으로 칠한다."""
+    payload = json.dumps(list(names or []), ensure_ascii=False).replace("<", "\\u003c")
+    st.html(
+        f"""<script>
+        (function(){{
+          var d;
+          try {{ d = window.parent.document; }} catch (e) {{ return; }}
+          if (!d) return;
+          var incoming = {payload};
+          d.__piMailPinkNames = {{}};
+          incoming.forEach(function(name){{ d.__piMailPinkNames[name] = 1; }});
+          if (!d.__piMailPinkPaint) {{
+            var armed = false;
+            function labelOf(el){{
+              return ((el && el.innerText) || "").replace(/\\s+/g, " ").trim();
+            }}
+            d.__piMailPinkPaint = function(){{
+              var marked = d.__piMailPinkNames || {{}};
+              var box = d.querySelector(".st-key-pi_mail_client_box");
+              if (box) {{
+                box.querySelectorAll('[data-baseweb="tag"]').forEach(function(tag){{
+                  var text = labelOf(tag).replace(/\\s*close\\s*$/i, "").trim();
+                  tag.style.background = marked[text] ? "#FDE7EF" : "";
+                }});
+              }}
+              if (!armed) return;
+              d.querySelectorAll('[data-baseweb="popover"] [role="option"]').forEach(function(opt){{
+                var text = labelOf(opt);
+                if (!text || text === "Select all" || text === "모두 선택") return;
+                opt.style.background = marked[text] ? "#FDE7EF" : "";
+              }});
+            }};
+            d.addEventListener("pointerdown", function(ev){{
+              var el = ev.target;
+              if (!el || !el.closest) return;
+              if (el.closest(".st-key-pi_mail_client_box")) armed = true;
+              else if (!el.closest('[data-baseweb="popover"]') && !el.closest('[data-baseweb="menu"]')) armed = false;
+            }}, true);
+            new MutationObserver(function(){{ d.__piMailPinkPaint(); }}).observe(d.body, {{
+              childList: true, subtree: true
+            }});
+          }}
+          d.__piMailPinkPaint();
+        }})();
+        </script>""",
+        unsafe_allow_javascript=True,
+    )
+
+
 def _render_single_client_picker(sales_df: pd.DataFrame, mail_df: pd.DataFrame) -> None:
     """거래처 검색·추가·삭제. 수신칸과 같은 화면에서 메일을 바로 넣는다."""
     st.session_state["_pi_mail_df_cache"] = mail_df
@@ -8544,14 +8659,37 @@ def _render_single_client_picker(sales_df: pd.DataFrame, mail_df: pd.DataFrame) 
         elif not isinstance(cur, list):
             st.session_state["pi_single_clients"] = list(picked)
         _pi_canonicalize_selected_clients()
-        picked = st.multiselect(
-            "거래처",
-            options=opts,
-            placeholder="거래처명 입력",
-            key="pi_single_clients",
-            on_change=_pi_on_clients_change,
-        )
+        with st.container(key="pi_mail_client_box"):
+            picked = st.multiselect(
+                "거래처",
+                options=opts,
+                placeholder="거래처명 입력",
+                key="pi_single_clients",
+                on_change=_pi_on_clients_change,
+            )
         picked = _norm_client_list(picked)
+        pink_now = _pi_client_pink_names(staff)
+        c_on, c_off = st.columns(2)
+        with c_on:
+            if st.button(
+                "분홍 표시",
+                key="pi_client_pink_on",
+                disabled=not picked,
+                use_container_width=True,
+                help="고른 거래처에 엷은 분홍 음영을 넣습니다. 이 담당자의 메일 거래처에만 남습니다.",
+            ):
+                pink_now = set(_pi_set_client_pink(staff, picked, True))
+        with c_off:
+            if st.button(
+                "표시 해제",
+                key="pi_client_pink_off",
+                disabled=not picked,
+                use_container_width=True,
+                help="고른 거래처의 분홍 음영을 뺍니다.",
+            ):
+                pink_now = set(_pi_set_client_pink(staff, picked, False))
+        st.caption(f"분홍 {len(pink_now)}곳 · 공문 보낸 곳 표시. 담당자마다 따로 기억합니다.")
+        _pi_paint_mail_client_pink(sorted(pink_now))
     client = picked[0] if picked else ""
     with r1c3:
         if len(picked) > 1:
