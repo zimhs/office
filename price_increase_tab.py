@@ -4823,6 +4823,16 @@ def _pi_click_session_button(widget_key: str) -> None:
     )
 
 
+def _pi_request_hold_tab() -> bool:
+    """임시저장 목록으로 간다. 메일 탭만 다시 그리고, 이미 요청했으면 다시 누르지 않는다."""
+    if st.session_state.get("_pi_hold_kick_sent"):
+        st.session_state.pop("_pi_hold_kick_sent", None)
+        return False
+    st.session_state["_pi_hold_kick_sent"] = True
+    _pi_click_session_button("_pi_hold_edit_kick")
+    return True
+
+
 def _pi_hold_edit_kick_button() -> None:
     """임시저장 수정이 메일 작성 칸을 다시 그리게 한다."""
     st.markdown(
@@ -7395,9 +7405,8 @@ def _render_pi_left_mail_compose(*, smtp_cfg: dict) -> None:
         hold_err = st.session_state.pop("pi_hold_save_error", None)
         if hold_err:
             st.error(str(hold_err))
-        else:
-            # 목록은 다른 칸이라, 저장은 버튼 콜백에서 이미 끝났고 여기서 화면 전체를 다시 연다.
-            _pi_rerun(full=True)
+        elif _pi_request_hold_tab():
+            return
     elif do_cancel and not st.session_state.get("_pi_nav_blocked_now"):
         edit_id = str(st.session_state.get("pi_hold_editing_id") or "").strip()
         dropped = False
@@ -9188,6 +9197,9 @@ def _ensure_mail_compose_first_screen(pack: dict) -> None:
 @st.fragment
 def _render_pi_left_panel() -> None:
     """미리보기·메일보내기·요약. 단가표는 부모에 두고 이 칸만 다시 그린다."""
+    if st.session_state.get("pi_hold_show") and not st.session_state.get("pi_hold_save_error"):
+        if _pi_request_hold_tab():
+            return
     pack = dict(st.session_state.get("_pi_left_pack") or {})
     smtp_cfg = smtp_settings()
     client = str(pack.get("client") or "")

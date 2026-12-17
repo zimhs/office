@@ -774,7 +774,8 @@ def test_hold_letter_preview_fields_from_kwargs():
 def test_hold_save_refreshes_hold_list():
     src = open("price_increase_tab.py", encoding="utf-8").read()
     hold = src.split("elif do_hold", 1)[1].split("elif do_cancel", 1)[0]
-    assert "_pi_rerun(full=True)" in hold
+    assert "_pi_rerun(full=True)" not in hold
+    assert "_pi_request_hold_tab()" in hold
     commit = src.split("def _pi_commit_hold_from_screen", 1)[1].split("\ndef ", 1)[0]
     assert "pi_hold_flash" in commit
     assert "pi_hold_show" in commit
