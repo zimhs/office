@@ -4797,6 +4797,48 @@ def _consume_hold_edit_open() -> None:
     save_compose_live(draft)
 
 
+def _pi_click_session_button(widget_key: str) -> None:
+    """같은 메일 탭 안의 숨은 버튼을 누른다. 앱 전체를 다시 열지 않는다."""
+    key = str(widget_key or "")
+    st.html(
+        f"""<script>
+        (function(){{
+          var key = {key!r};
+          var d;
+          try {{ d = window.parent.document; }} catch (e) {{ d = document; }}
+          function clickBtn(){{
+            var host = d.querySelector('[class*="st-key-' + key + '"] button');
+            if (!host) return false;
+            host.click();
+            return true;
+          }}
+          function go(n){{
+            if (clickBtn() || n >= 8) return;
+            setTimeout(function(){{ go(n + 1); }}, 60);
+          }}
+          go(0);
+        }})();
+        </script>""",
+        unsafe_allow_javascript=True,
+    )
+
+
+def _pi_hold_edit_kick_button() -> None:
+    """임시저장 수정이 메일 작성 칸을 다시 그리게 한다."""
+    st.markdown(
+        """
+        <style>
+        div[class*="st-key-_pi_hold_edit_kick"] {
+          display: none !important; height: 0 !important; margin: 0 !important;
+          padding: 0 !important; overflow: hidden !important;
+        }
+        </style>
+        """,
+        unsafe_allow_html=True,
+    )
+    st.button("수정열기", key="_pi_hold_edit_kick")
+
+
 def _pi_click_inner_tab(label: str) -> None:
     """메일 안쪽 탭(개별 발송·임시저장)을 연다. parent 문서를 본다."""
     want = str(label or "").replace(" ", "")
@@ -4964,7 +5006,7 @@ def _render_pi_hold_mail(smtp_cfg: dict) -> None:
             with c5:
                 if st.button("수정", key=f"pi_hold_edit_{hold_id}", use_container_width=True):
                     st.session_state["pi_hold_edit_pending"] = dict(row)
-                    _pi_rerun(full=True)
+                    _pi_click_session_button("_pi_hold_edit_kick")
             if checked and hold_id:
                 chosen_ids.append(hold_id)
         send_col, drop_col = st.columns(2)
@@ -9420,6 +9462,7 @@ def render_price_increase_tab(sales_df: pd.DataFrame, latest_update_str: str = "
     _ensure_dirs()
     _pi_apply_fresh_mail()
     _consume_hold_edit_open()
+    _pi_hold_edit_kick_button()
     _rehydrate_compose_text()
     _pi_clear_widget_session_keys()
     # 매출 스냅샷 토큰 — 바뀌면 단가 캐시 무효화
