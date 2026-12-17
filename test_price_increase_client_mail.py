@@ -120,6 +120,41 @@ def test_racool_alias_maps_to_sales_name_and_prices():
     assert set(prices["품목명"]) == {"N2", "O2", "Ar"}
 
 
+def test_six_month_avg_follows_latest_sales_not_old_item():
+    """품목 마지막 매출이 오래돼도 직전 6개월은 매출 최근일 기준이다."""
+    import price_increase_tab as m
+
+    sales = pd.DataFrame(
+        {
+            "거래처": ["하이레이저"] * 4 + ["다른회사"],
+            "품목명": [
+                "N2 (LGC, 175L, 고압용)",
+                "N2 (LGC, 175L, 고압용)",
+                "Ar (일반)",
+                "O2 (LGC, 175L)",
+                "N2 (LGC, 175L)",
+            ],
+            "단가": [25000, 25000, 17710, 63800, 35000],
+            "출고량": [500, 55, 6, 12, 30],
+            "매출일": [
+                "2020-10-01",
+                "2021-03-17",
+                "2026-12-08",
+                "2026-11-01",
+                "2026-12-01",
+            ],
+        }
+    )
+    prices = m._compute_latest_unit_prices(sales, "하이레이저")
+    by_name = {row["품목명"]: row for _, row in prices.iterrows()}
+    assert by_name["N2 (LGC, 175L, 고압용)"]["기존단가"] == 25000
+    assert by_name["N2 (LGC, 175L, 고압용)"]["월평균사용량"] == 0
+    assert by_name["Ar (일반)"]["월평균사용량"] == round(6 / 6.0, 1)
+    assert by_name["O2 (LGC, 175L)"]["월평균사용량"] == round(12 / 6.0, 1)
+    other = m._compute_latest_unit_prices(sales, "다른회사")
+    assert float(other.iloc[0]["월평균사용량"]) == round(30 / 6.0, 1)
+
+
 def test_lookup_fills_email_for_title_variants():
     mail = pd.DataFrame(
         {

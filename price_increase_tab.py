@@ -1509,7 +1509,7 @@ def latest_unit_prices(sales_df: pd.DataFrame, client: str) -> pd.DataFrame:
     if sales_df is None or sales_df.empty or not client:
         return empty
     client = resolve_sales_client_name(client, sales_df) or client
-    token = "liter-bulk-1|" + str(st.session_state.get("pi_sales_cache_token") or "")
+    token = "recent6-1|" + str(st.session_state.get("pi_sales_cache_token") or "")
     bucket = st.session_state.setdefault("_pi_unit_price_cache", {})
     if bucket.get("_token") != token:
         bucket.clear()
@@ -1522,16 +1522,32 @@ def latest_unit_prices(sales_df: pd.DataFrame, client: str) -> pd.DataFrame:
     return out.copy()
 
 
-def _six_month_monthly_avg_qty(g: pd.DataFrame, date_col: Optional[str]) -> float:
-    """직전 6개월 출고량 합 ÷ 6 (월평균). 날짜 없으면 전체 합÷6."""
+def _pi_sales_as_of(sales_df: pd.DataFrame):
+    """단가표 직전 6개월의 끝. 품목별 마지막 매출이 아니라 매출 자료의 최근일이다."""
+    if sales_df is None or sales_df.empty:
+        return None
+    for col in ("매출일_dt", "매출일"):
+        if col not in sales_df.columns:
+            continue
+        parsed = pd.to_datetime(sales_df[col], errors="coerce")
+        if parsed.notna().any():
+            return parsed.max()
+    return None
+
+
+def _six_month_monthly_avg_qty(
+    g: pd.DataFrame, date_col: Optional[str], as_of=None
+) -> float:
+    """매출 최근일 기준 직전 6개월 출고량 합 ÷ 6. 그 구간에 없으면 0."""
     if g is None or g.empty:
         return 0.0
     qty = pd.to_numeric(g.get("출고량"), errors="coerce").fillna(0.0)
     if date_col and date_col in g.columns and g[date_col].notna().any():
         dts = pd.to_datetime(g[date_col], errors="coerce")
-        end = dts.max()
+        end = pd.to_datetime(as_of, errors="coerce") if as_of is not None else dts.max()
+        if pd.isna(end):
+            end = dts.max()
         if pd.notna(end):
-            # 직전 6개월 윈도우 (말일 기준 대략 182일)
             start = end - pd.DateOffset(months=6)
             mask = (dts > start) & (dts <= end)
             total = float(qty.loc[mask].sum()) if mask.any() else 0.0
@@ -1583,6 +1599,7 @@ def _compute_latest_unit_prices(sales_df: pd.DataFrame, client: str) -> pd.DataF
     if date_col is None and "매출일" in sub.columns:
         sub["매출일_dt"] = pd.to_datetime(sub["매출일"], errors="coerce")
         date_col = "매출일_dt"
+    as_of = _pi_sales_as_of(sales_df)
     rows = []
     for item, g in sub.groupby("_letter_item", dropna=True):
         g2 = g[g["단가"] > 0]
@@ -1607,7 +1624,7 @@ def _compute_latest_unit_prices(sales_df: pd.DataFrame, client: str) -> pd.DataF
                 "기존단가": round(price, 2),
                 "최근매출일": last_s,
                 "출고량합": float(g["출고량"].sum()),
-                "월평균사용량": _six_month_monthly_avg_qty(g, date_col),
+                "월평균사용량": _six_month_monthly_avg_qty(g, date_col, as_of),
             }
         )
     if not rows:
