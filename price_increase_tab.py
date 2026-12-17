@@ -1969,10 +1969,89 @@ def _shrink_letter_body_for_table(ws, n_items: int) -> None:
                 ws[coord].value = v[:50].rstrip() + "…"
 
 
+def _pi_representative_label(ws) -> str:
+    """양식에 있는 대표자 줄. 단가표가 그 줄을 덮기 전에 옮긴다."""
+    _rep, _company = _pi_footer_rows(ws)
+    if not _rep:
+        return ""
+    for col in range(1, 28):
+        value = ws.cell(_rep, col).value
+        if isinstance(value, str) and "대표자" in value:
+            return value
+    return ""
+
+
+def _pi_representative_is_anchored(ws) -> bool:
+    """대표자 글자가 병합의 시작 칸에 있어야 저장해도 남는다."""
+    rep_row, _company = _pi_footer_rows(ws)
+    if not rep_row:
+        return False
+    for mr in ws.merged_cells.ranges:
+        if mr.min_row <= rep_row <= mr.max_row and mr.min_col <= 16 <= mr.max_col:
+            origin = ws.cell(mr.min_row, mr.min_col).value
+            return isinstance(origin, str) and "대표자" in origin
+    value = ws.cell(rep_row, 16).value
+    return isinstance(value, str) and "대표자" in value
+
+
+def _pi_restore_representative_label(ws, after_row: int, label: str) -> None:
+    """품목이 많아 대표자 줄이 지워졌으면 시행일 바로 아래에 다시 둔다."""
+    if not label or _pi_representative_is_anchored(ws):
+        return
+    target = after_row + 1
+    _rep, company = _pi_footer_rows(ws)
+    del _rep
+    if company and target >= company:
+        ws.insert_rows(company, 1)
+        target = company
+    # 시행일 아래로 밀린 빈 병합이 대표자 글자를 저장 때 지운다.
+    def _drop_row_merges() -> None:
+        for mr in [mr for mr in ws.merged_cells.ranges if mr.min_row <= target <= mr.max_row]:
+            try:
+                ws.unmerge_cells(str(mr))
+            except Exception:
+                ws.merged_cells.ranges.discard(mr)
+        for col in range(1, 28):
+            cell = ws._cells.get((target, col))
+            if cell is not None and cell.__class__.__name__ == "MergedCell":
+                ws._cells.pop((target, col), None)
+
+    _drop_row_merges()
+    for col in range(3, 16):
+        value = ws.cell(target, col).value
+        if isinstance(value, str) and not value.strip():
+            ws.cell(target, col).value = None
+    try:
+        ws.merge_cells(start_row=target, start_column=16, end_row=target, end_column=27)
+    except Exception:
+        pass
+    cell = ws.cell(target, 16, label)
+    cell.font = Font(name="맑은 고딕", size=11, bold=True)
+    cell.alignment = Alignment(horizontal="center", vertical="center", wrap_text=False)
+    if not ws.row_dimensions[target].height or float(ws.row_dimensions[target].height) < 40:
+        ws.row_dimensions[target].height = 54.0
+    # 넓은 병합이 다시 생기면 대표자 글자가 저장되지 않는다.
+    wide = [
+        mr
+        for mr in ws.merged_cells.ranges
+        if mr.min_row <= target <= mr.max_row and mr.min_col < 16
+    ]
+    if wide:
+        _drop_row_merges()
+        try:
+            ws.merge_cells(start_row=target, start_column=16, end_row=target, end_column=27)
+        except Exception:
+            pass
+        cell = ws.cell(target, 16, label)
+        cell.font = Font(name="맑은 고딕", size=11, bold=True)
+        cell.alignment = Alignment(horizontal="center", vertical="center", wrap_text=False)
+
+
 def _write_price_adjust_table(
     ws, items: list[dict], effective: str, *, include_old: bool | None = None
 ) -> None:
     """단가 조정 내용. 기존단가는 넣을지 고른 경우에만 칸을 만든다."""
+    rep_label = _pi_representative_label(ws)
     clean = [it for it in items if str(it.get("품목명") or "").strip()]
     n = len(clean)
     _shrink_letter_body_for_table(ws, max(n, 1))
@@ -2069,6 +2148,7 @@ def _write_price_adjust_table(
     cell.alignment = Alignment(vertical="center")
     ws.row_dimensions[eff_row].height = 18
     _pi_clear_other_effective_lines(ws, eff_row)
+    _pi_restore_representative_label(ws, eff_row, rep_label)
 
 
 def _pi_clear_other_effective_lines(ws, keep_row: int) -> None:
