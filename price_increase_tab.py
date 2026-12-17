@@ -5157,12 +5157,74 @@ def _editor_widget_key(editor_key: str) -> str:
     return f"{editor_key}_editor_v{ver}"
 
 
+def _pi_editor_signature(items: list[dict]) -> list[tuple]:
+    """선택·제품명·단가 비교. 최근매출일처럼 표에 없는 값은 빼 둔다."""
+    sig: list[tuple] = []
+    for it in _normalize_items_selection(items):
+        try:
+            old = int(round(float(it.get("기존단가") or 0)))
+        except Exception:
+            old = 0
+        try:
+            new = int(round(float(it.get("인상적용단가") or 0)))
+        except Exception:
+            new = 0
+        try:
+            avg_u = round(float(it.get("월평균사용량") or 0), 4)
+        except Exception:
+            avg_u = 0.0
+        sig.append(
+            (
+                bool(it.get("선택", True)),
+                str(it.get("품목명") or ""),
+                old,
+                avg_u,
+                new,
+                str(it.get("비고") or ""),
+            )
+        )
+    return sig
+
+
+def _pi_merge_editor_items(stored: list[dict], live: list[dict]) -> list[dict]:
+    """표에서 고친 값만 반영하고, 표에 없는 최근매출일은 남긴다."""
+    prev_by_name: dict[str, dict] = {}
+    for it in stored or []:
+        name = str(it.get("품목명") or "")
+        if name and name not in prev_by_name:
+            prev_by_name[name] = dict(it)
+    out: list[dict] = []
+    for it in _normalize_items_selection(live):
+        name = str(it.get("품목명") or "")
+        row = dict(prev_by_name.get(name) or {})
+        row.update(it)
+        prev_day = str((prev_by_name.get(name) or {}).get("최근매출일") or "")
+        if prev_day and not str(row.get("최근매출일") or "").strip():
+            row["최근매출일"] = prev_day
+        out.append(row)
+    return out
+
+
 def _pi_live_editor_items(editor_key: str, fallback: list[dict]) -> list[dict]:
     """편집중인 표. 위젯에 남은 수정만 읽고, 원본 목록은 바꾸지 않는다."""
     live = st.session_state.get(_editor_widget_key(editor_key))
     if isinstance(live, pd.DataFrame):
         return _normalize_items_selection(_items_from_editor_df(live))
     return _normalize_items_selection(list(fallback or []))
+
+
+def _pi_commit_editor_widget(editor_key: str) -> bool:
+    """위젯에만 있는 선택·단가를 원본에 옮기고 표 키를 바꿔, 같은 클릭이 한 번 더 적용되지 않게 한다."""
+    stored = _normalize_items_selection(list(st.session_state.get(editor_key) or []))
+    widget_key = _editor_widget_key(editor_key)
+    if not isinstance(st.session_state.get(widget_key), pd.DataFrame):
+        return False
+    live = _pi_live_editor_items(editor_key, stored)
+    if _pi_editor_signature(live) == _pi_editor_signature(stored):
+        return False
+    st.session_state[editor_key] = _pi_merge_editor_items(stored, live)
+    _bump_editor_widget(editor_key)
+    return True
 
 
 def _bump_editor_widget(editor_key: str) -> None:
@@ -7259,6 +7321,8 @@ def _render_items_table(
     c_apply, c_reload = st.columns(2)
     with c_apply:
         if st.button("인상단가에 적용", key=f"{editor_key}_apply", use_container_width=True, type="primary"):
+            # 위젯에 남아 있는 선택·수정단가를 기준으로 계산한 뒤, 표를 새로 연다.
+            # 같은 실행에서 편집 결과를 원본에 다시 쓰면 클릭이 한 번 더 되돌아간다.
             base = _pi_live_editor_items(editor_key, st.session_state.get(editor_key, items))
             if is_pct:
                 st.session_state[editor_key] = _apply_pct_to_items(
@@ -7271,6 +7335,7 @@ def _render_items_table(
                 )
                 st.session_state[f"{editor_key}_apply_note"] = f"{float(amt_val):,.0f}원 가산"
             _bump_editor_widget(editor_key)
+            _pi_rerun()
     with c_reload:
         if st.button("매출 최종단가 다시 불러오기", key=f"{editor_key}_reload", use_container_width=True):
             if isinstance(price_df, pd.DataFrame):
@@ -7278,11 +7343,15 @@ def _render_items_table(
             else:
                 st.session_state.pop(editor_key, None)
             _bump_editor_widget(editor_key)
+            _pi_rerun()
 
     if editor_key not in st.session_state:
         st.session_state[editor_key] = _normalize_items_selection(items)
     else:
-        st.session_state[editor_key] = _normalize_items_selection(st.session_state[editor_key])
+        normalized = _normalize_items_selection(st.session_state[editor_key])
+        if _pi_editor_signature(normalized) != _pi_editor_signature(st.session_state[editor_key]):
+            st.session_state[editor_key] = normalized
+            _bump_editor_widget(editor_key)
 
     cur_items = st.session_state[editor_key]
     if "pi_include_old_price" not in st.session_state:
@@ -7331,10 +7400,12 @@ def _render_items_table(
             cleaned = _items_from_editor_df(edited)
             st.session_state[editor_key] = cleaned
             _bump_editor_widget(editor_key)
+            _pi_rerun()
     with b2:
         if st.button("표 초기화(전체 삭제)", key=f"{editor_key}_clear", use_container_width=True):
             st.session_state[editor_key] = []
             _bump_editor_widget(editor_key)
+            _pi_rerun()
     with b3:
         if st.button("표 내용 저장", key=f"{editor_key}_save", type="primary", use_container_width=True):
             saved = _normalize_items_selection(_items_from_editor_df(edited))
@@ -7342,24 +7413,11 @@ def _render_items_table(
             _bump_editor_widget(editor_key)
             shown = _pi_sync_saved_items_into_pack(saved)
             _pi_push_price_table_to_preview(shown[0], shown[1])
-            st.success("품목표 저장됨 · 인쇄 미리보기에 반영")
+            st.session_state[f"{editor_key}_apply_note"] = "품목표 저장됨"
+            _pi_rerun()
 
-    touched = any(
-        st.session_state.get(k)
-        for k in (
-            f"{editor_key}_apply",
-            f"{editor_key}_reload",
-            f"{editor_key}_drop_empty",
-            f"{editor_key}_clear",
-            f"{editor_key}_save",
-        )
-    )
-    if touched:
-        result = _normalize_items_selection(list(st.session_state.get(editor_key) or []))
-    else:
-        # 위젯이 받은 제품명·기존단가·선택을 다음 화면의 원본으로 둔다.
-        result = _normalize_items_selection(_items_from_editor_df(edited))
-        st.session_state[editor_key] = result
+    # 선택·인상단가 수정은 위젯에만 둔다. 원본에 다시 넣으면 다음 실행에서 체크가 되돌아간다.
+    result = _normalize_items_selection(_items_from_editor_df(edited))
     apply_note = str(st.session_state.get(f"{editor_key}_apply_note") or "").strip()
     chosen = _selected_items(result)
     if result:
@@ -9287,14 +9345,16 @@ def render_price_increase_tab(sales_df: pd.DataFrame, latest_update_str: str = "
                     client, price_df, st.session_state[pct_key]
                 )
             elif not restoring_hold:
-                # 기존 세션 품목에도 월평균 열 보강 · 에디터 한 번 갱신
+                # 화면 새로고침 전에 위젯의 선택·단가를 한 번만 확정한다.
+                _pi_commit_editor_widget(items_key)
                 renamed = _pi_rename_liter_bulk_items(st.session_state[items_key], price_df)
-                if renamed != list(st.session_state[items_key] or []):
+                if _pi_editor_signature(renamed) != _pi_editor_signature(st.session_state[items_key]):
                     st.session_state[items_key] = renamed
                     _bump_editor_widget(items_key)
-                st.session_state[items_key] = _enrich_items_monthly_avg(
-                    st.session_state[items_key], price_df
-                )
+                enriched = _enrich_items_monthly_avg(st.session_state[items_key], price_df)
+                if _pi_editor_signature(enriched) != _pi_editor_signature(st.session_state[items_key]):
+                    st.session_state[items_key] = enriched
+                    _bump_editor_widget(items_key)
                 flag = f"{items_key}_avg_col_v1"
                 if not st.session_state.get(flag):
                     _bump_editor_widget(items_key)
