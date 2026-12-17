@@ -203,6 +203,47 @@ def _drive_boot_copy_affects_dashboard(copied) -> bool:
     return False
 
 
+def _kst_today():
+    """대시보드 기준일 — 사무실은 한국 날짜."""
+    try:
+        from zoneinfo import ZoneInfo
+
+        return datetime.datetime.now(ZoneInfo("Asia/Seoul")).date()
+    except Exception:
+        return datetime.date.today()
+
+
+def _equip_asof_tab_for_sidebar_slot(slot: str):
+    """탱크/기화기 → 설비재고현황(tab7), 통합탱크재고 → tab8. 다른 칸은 None."""
+    if slot in ("tank", "vaporizer"):
+        return "tab7"
+    if slot == "integrated":
+        return "tab8"
+    return None
+
+
+def _equip_asof_tabs_for_copied_names(copied):
+    """Drive/경로에서 복사된 파일 이름으로 기준일을 찍을 탭."""
+    tabs = []
+    for name in copied or []:
+        s = str(name).replace("\\", "/")
+        base = os.path.basename(s)
+        if base in (
+            "탱크.csv",
+            "tank_cache.dat",
+            "기화기.csv",
+            "vaporizer_cache.dat",
+        ) or base.endswith("탱크.csv") or base.endswith("기화기.csv"):
+            if "tab7" not in tabs:
+                tabs.append("tab7")
+        if base in ("통합탱크재고.csv", "integrated_cache.dat") or base.endswith(
+            "통합탱크재고.csv"
+        ):
+            if "tab8" not in tabs:
+                tabs.append("tab8")
+    return tuple(tabs)
+
+
 def _cache_has_dashboard_data(cache_dir: str) -> bool:
     """Cloud 시드/캐시에 매출·기본 CSV가 있으면 True (부트 1pass 가속)."""
     try:
@@ -16519,10 +16560,34 @@ def get_saved_date(file_path):
                 return datetime.datetime.strptime(f.read().strip(), "%Y-%m-%d").date()
         except:
             pass
-    return datetime.date.today()
+    return _kst_today()
 def set_saved_date(file_path, date_val):
     with open(file_path, "w", encoding="utf-8") as f:
         f.write(date_val.strftime("%Y-%m-%d"))
+
+
+def _stamp_equip_tab_asof(tab: str, date_val=None):
+    """설비재고(tab7)·통합탱크(tab8) 기준일을 오늘(KST)로 기입. 다른 탭은 건드리지 않는다."""
+    today = date_val or _kst_today()
+    if tab == "tab7":
+        set_saved_date(TAB7_DATE_FILE, today)
+        st.session_state["tab7_date"] = today
+    elif tab == "tab8":
+        set_saved_date(TAB8_DATE_FILE, today)
+        st.session_state["int_date"] = today
+
+
+def _stamp_equip_tab_asof_on_new_upload(slot: str, data: bytes) -> None:
+    """사이드바 파일 업로드: 같은 파일이 rerun마다 다시 찍히지 않게 내용 해시로만 기입."""
+    tab = _equip_asof_tab_for_sidebar_slot(slot)
+    if not tab or not data:
+        return
+    sig = hashlib.sha256(data).hexdigest()
+    key = f"_equip_asof_upload_sig_{slot}"
+    if st.session_state.get(key) == sig:
+        return
+    st.session_state[key] = sig
+    _stamp_equip_tab_asof(tab)
 # ==========================================
 # ★ 탭 전체 적용 표 합계행 렌더링 유틸리티 (무손실 보존) ★
 # ==========================================
@@ -17381,6 +17446,9 @@ def _sidebar_run_connected_load(slot: str) -> None:
                     res["sample_keys"] = list(_ad.keys())[:3]
         except Exception:
             pass
+    _asof_tab = _equip_asof_tab_for_sidebar_slot(slot)
+    if _asof_tab and (res or {}).get("ok"):
+        _stamp_equip_tab_asof(_asof_tab)
     st.session_state["_sb_slot_msg"] = res
     st.rerun()
 
@@ -17803,6 +17871,7 @@ if tank_file_up is not None:
     tank_name = tank_file_up.name
     with open(tank_cache_path, "wb") as f: f.write(tank_bytes)
     with open(tank_cache_path + "_name.txt", "w", encoding="utf-8") as f: f.write(tank_name)
+    _stamp_equip_tab_asof_on_new_upload("tank", tank_bytes)
 elif os.path.exists(tank_cache_path) and os.path.exists(tank_cache_path + "_name.txt"):
     with open(tank_cache_path, "rb") as f: tank_bytes = f.read()
     with open(tank_cache_path + "_name.txt", "r", encoding="utf-8") as f: tank_name = f.read().strip()
@@ -17817,6 +17886,7 @@ if vaporizer_file_up is not None:
     vaporizer_name = vaporizer_file_up.name
     with open(vaporizer_cache_path, "wb") as f: f.write(vaporizer_bytes)
     with open(vaporizer_cache_path + "_name.txt", "w", encoding="utf-8") as f: f.write(vaporizer_name)
+    _stamp_equip_tab_asof_on_new_upload("vaporizer", vaporizer_bytes)
 elif os.path.exists(vaporizer_cache_path) and os.path.exists(vaporizer_cache_path + "_name.txt"):
     with open(vaporizer_cache_path, "rb") as f: vaporizer_bytes = f.read()
     with open(vaporizer_cache_path + "_name.txt", "r", encoding="utf-8") as f: vaporizer_name = f.read().strip()
@@ -17826,9 +17896,16 @@ elif os.path.exists("기화기.csv"):
 else:
     vaporizer_bytes = None
     vaporizer_name = ""
+_int_from_uploader = False
+try:
+    _int_from_uploader = integrated_file_up is not None
+except NameError:
+    _int_from_uploader = False
 if int_bytes is not None:
     with open(integrated_cache_path, "wb") as f: f.write(int_bytes)
     with open(integrated_cache_path + "_name.txt", "w", encoding="utf-8") as f: f.write(int_name)
+    if _int_from_uploader:
+        _stamp_equip_tab_asof_on_new_upload("integrated", int_bytes)
 elif os.path.exists(integrated_cache_path) and os.path.exists(integrated_cache_path + "_name.txt"):
     with open(integrated_cache_path, "rb") as f: int_bytes = f.read()
     with open(integrated_cache_path + "_name.txt", "r", encoding="utf-8") as f: int_name = f.read().strip()
@@ -18030,6 +18107,10 @@ else:
                 if isinstance(_dr, dict) and _dr.get("error"):
                     st.session_state["_drive_pull_msg"] = ("error", str(_dr.get("error")))
                 elif _dn > 0:
+                    for _asof_tab in _equip_asof_tabs_for_copied_names(
+                        (_dr or {}).get("copied") or []
+                    ):
+                        _stamp_equip_tab_asof(_asof_tab)
                     st.session_state["_drive_pull_msg"] = ("ok", _dn)
                 else:
                     st.session_state["_drive_pull_msg"] = ("same", None)
