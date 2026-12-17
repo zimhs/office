@@ -774,9 +774,10 @@ def test_hold_letter_preview_fields_from_kwargs():
 def test_hold_save_refreshes_hold_list():
     src = open("price_increase_tab.py", encoding="utf-8").read()
     hold = src.split("elif do_hold", 1)[1].split("elif do_cancel", 1)[0]
-    assert "pi_hold_flash" in hold
-    assert "pi_hold_show" in hold
     assert "_pi_rerun(full=True)" in hold
+    commit = src.split("def _pi_commit_hold_from_screen", 1)[1].split("\ndef ", 1)[0]
+    assert "pi_hold_flash" in commit
+    assert "pi_hold_show" in commit
     assert "def _pi_focus_hold_tab" in src
     hold_fn = src.split("def _render_pi_hold_mail", 1)[1].split("\ndef ", 1)[0]
     assert "pi_hold_open_" in hold_fn
@@ -801,10 +802,14 @@ def test_hold_save_refreshes_hold_list():
     assert "def _pi_letter_image_uris" in src
     assert 'st.button("수정"' in hold_fn
     assert "pi_hold_edit_{hold_id}" in hold_fn
+    edit_branch = hold_fn.split('st.button("수정"', 1)[1].split("if checked and hold_id", 1)[0]
+    assert "_pi_rerun(full=True)" not in edit_branch
+    assert '_pi_click_session_button("_pi_hold_edit_kick")' in edit_branch
+    assert "def _pi_hold_edit_kick_button" in src
     assert "저장시각" in hold_fn
     assert "hold_mail_label(row)" not in hold_fn.split("if not rows", 1)[-1].split("by_id", 1)[0]
     assert "pi_hold_edit_pending" in hold_fn
-    assert "save_compose_hold" in hold
+    assert "save_compose_hold" in commit
     compose = src.split("def _render_pi_left_mail_compose", 1)[1].split("\ndef ", 1)[0]
     assert '"다시 임시저장" if editing_hold else "임시저장"' in compose
     left = src.split("def _render_pi_left_panel", 1)[1].split("\ndef ", 1)[0]
