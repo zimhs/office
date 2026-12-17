@@ -8483,18 +8483,53 @@ def _pi_dashboard_staff() -> str:
     return ""
 
 
+def _pi_staff_widget_value(
+    staff_opts: list[str],
+    *,
+    current: str | None,
+    saved: str,
+    dash: str,
+    follow: str,
+) -> str | None:
+    """담당자 칸에 넣을 값.
+
+    다른 탭을 다녀오면 위젯 값이 지워져 기본값 '전체'가 된다.
+    그때는 마지막으로 고른 담당자를 다시 넣는다. None이면 지금 칸을 그대로 둔다.
+    """
+    opts = {str(one) for one in staff_opts}
+    if current is not None:
+        if dash in opts and follow != dash:
+            return dash
+        return None
+    if saved in opts:
+        return saved
+    if dash in opts:
+        return dash
+    return None
+
+
 def _render_single_client_picker(sales_df: pd.DataFrame, mail_df: pd.DataFrame) -> None:
     """거래처 검색·추가·삭제. 수신칸과 같은 화면에서 메일을 바로 넣는다."""
     st.session_state["_pi_mail_df_cache"] = mail_df
     st.session_state["_pi_sales_df_cache"] = sales_df
     staff_opts = ["전체"] + list_staff_options(sales_df)
     dash_staff = _pi_dashboard_staff()
-    if dash_staff in staff_opts and st.session_state.get("_pi_staff_follow") != dash_staff:
-        st.session_state["pi_single_staff"] = dash_staff
-        st.session_state["_pi_staff_follow"] = dash_staff
+    current = st.session_state.get("pi_single_staff") if "pi_single_staff" in st.session_state else None
+    restore = _pi_staff_widget_value(
+        staff_opts,
+        current=None if current is None else str(current),
+        saved=str(st.session_state.get("pi_staff_picked") or ""),
+        dash=dash_staff,
+        follow=str(st.session_state.get("_pi_staff_follow") or ""),
+    )
+    if restore is not None:
+        st.session_state["pi_single_staff"] = restore
+        if restore == dash_staff:
+            st.session_state["_pi_staff_follow"] = dash_staff
     r1c1, r1c2, r1c3 = st.columns([1.0, 2.8, 1.0])
     with r1c1:
         staff = st.selectbox("담당자", staff_opts, key="pi_single_staff")
+    st.session_state["pi_staff_picked"] = str(staff or "")
     names = _pi_letter_name_cache(sales_df, staff, mail_df, [])
     allowed = set(names)
     picked = [one for one in _pi_selected_clients() if one in allowed]

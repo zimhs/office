@@ -1069,6 +1069,42 @@ def test_price_table_keeps_only_the_chosen_effective_date():
     assert "07월" not in found[0]
 
 
+def test_mail_staff_clients_survive_leaving_the_tab():
+    """다른 탭을 다녀오면 담당자 위젯이 지워져도 그 사람 거래처만 남긴다."""
+    import price_increase_tab as m
+
+    opts = ["전체", "김혁수", "김명현"]
+    # 위젯이 비고, 상단 필터·따라가기도 이미 김혁수여도 마지막 선택을 되돌린다.
+    assert (
+        m._pi_staff_widget_value(
+            opts, current=None, saved="김혁수", dash="김혁수", follow="김혁수"
+        )
+        == "김혁수"
+    )
+    # 칸이 살아 있고 상단 필터가 바뀌면 그 사람을 따른다.
+    assert (
+        m._pi_staff_widget_value(
+            opts, current="김혁수", saved="김혁수", dash="김명현", follow="김혁수"
+        )
+        == "김명현"
+    )
+    # 칸이 살아 있고 필터가 그대로면 건드리지 않는다.
+    assert (
+        m._pi_staff_widget_value(
+            opts, current="김혁수", saved="김혁수", dash="김혁수", follow="김혁수"
+        )
+        is None
+    )
+    sales = pd.DataFrame(
+        {
+            "거래처": ["신일가스", "다른회사"],
+            "담당자": ["김혁수", "김명현"],
+        }
+    )
+    scoped = m.list_clients_for_letter(sales, "김혁수", pd.DataFrame())
+    assert scoped == ["신일가스"]
+
+
 def test_editor_edits_stay_put_until_a_real_refresh():
     """선택·인상단가를 매 실행마다 원본에 다시 넣으면 체크가 되돌아간다."""
     import inspect
