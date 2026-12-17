@@ -1873,7 +1873,7 @@ def test_history_print_uses_excel_page_setup():
 
 
 def test_letter_print_keeps_even_paragraph_gaps_and_centers_table():
-    """1·2·3·4 간격은 보낸 공문과 같고, 단가표는 본문과 로고 사이 정중앙.
+    """1·2·3·4 간격은 균일하고, 단가표는 본문과 로고 사이 정중앙.
 
     글자 수로 행 높이를 다시 잡거나 빈 줄을 접어 표를 위·아래에 붙이면 깨진다.
     """
