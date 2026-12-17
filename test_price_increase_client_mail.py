@@ -1017,6 +1017,36 @@ def test_mail_subject_body_not_wiped_on_tab_restore():
     assert "return False" in fn
 
 
+def test_mail_work_survives_leaving_the_tab():
+    """다른 탭으로 갔다 오면 작성 중인 값은 남고, 버튼만 비운다."""
+    src = open("app.py", encoding="utf-8").read()
+    start = src.index("_DASH_PI_WIDGET_PREFIXES =")
+    end = src.index("def _dash_is_wl_widget_key")
+    ns: dict = {}
+    exec(src[start:end], ns)
+    keep = ns["_dash_is_pi_widget_key"]
+    assert keep("pi_single_staff") is False
+    assert keep("pi_single_clients") is False
+    assert keep("pi_single_title") is False
+    assert keep("pi_single_eff") is False
+    assert keep("pi_letter_body_신일가스") is False
+    assert keep("pi_letter_doc_no") is False
+    assert keep("pi_letter_send_date") is False
+    assert keep("pi_items_신일가스") is False
+    assert keep("pi_items_신일가스_editor_v2") is False
+    assert keep("pi_include_price") is False
+    assert keep("pi_global_pct") is False
+    assert keep("pi_mail_compose_subject") is False
+    assert keep("pi_mail_compose_body") is False
+    assert keep("pi_bulk_staff") is False
+    assert keep("pi_bulk_select_v0") is False
+    assert keep("pi_single_dl_pdf_keep") is True
+    assert keep("pi_left_send") is True
+    assert keep("pi_bulk_send") is True
+    assert keep("pi_dialog_pdf") is True
+    assert keep("pi_body_reset") is True
+
+
 def test_keep_mail_compose_when_letter_reattached():
     title, body = keep_existing_mail_compose(
         title="단가인상 안내",

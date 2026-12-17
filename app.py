@@ -7909,10 +7909,38 @@ _DASH_PI_WIDGET_PREFIXES = (
 
 
 def _dash_is_pi_widget_key(key: str) -> bool:
-    """메일 제목·본문은 다른 칸·다른 탭으로 가도 지우지 않는다."""
-    if key in ("pi_mail_compose_subject", "pi_mail_compose_body"):
+    """다른 탭을 다녀오면 버튼만 비운다. 작성 중인 거래처·단가표·공문은 남긴다."""
+    if not isinstance(key, str):
         return False
-    return isinstance(key, str) and key.startswith(_DASH_PI_WIDGET_PREFIXES)
+    if key in (
+        "pi_mail_compose_subject",
+        "pi_mail_compose_body",
+        "pi_include_price",
+        "pi_global_pct",
+    ):
+        return False
+    if key.startswith(
+        (
+            "pi_single_",
+            "pi_letter_doc_",
+            "pi_letter_send_",
+            "pi_letter_body_",
+            "pi_items_",
+            "pi_bulk_staff",
+            "pi_bulk_mode",
+            "pi_bulk_pct",
+            "pi_bulk_amt",
+            "pi_bulk_title",
+            "pi_bulk_eff",
+            "pi_bulk_select",
+            "pi_bulk_confirm",
+        )
+    ):
+        # 다운로드 버튼은 키가 남으면 다시 그릴 때 오류가 난다.
+        if "_dl_" in key or key.endswith("_btn"):
+            return True
+        return False
+    return key.startswith(_DASH_PI_WIDGET_PREFIXES)
 
 
 # 업무일지 — 편집 상태 + 미저장 초안 (상단 필터 rerun 후에도 유지)
@@ -8898,7 +8926,8 @@ def _dash_restore_session_keys(store_key: str) -> None:
         if k not in st.session_state:
             st.session_state[k] = v
     # 업무일지: 상단 필터 rerun 때 미저장 초안(거래처/내용/익일/특이)을 지우지 않는다.
-    # 시장조사·공문은 기존처럼 위젯 키를 비워 이중 instantiate를 막는다.
+    # 시장조사는 위젯 키를 비워 이중 instantiate를 막는다.
+    # 메일은 버튼·다운로드만 비우고, 작성 중인 값은 _dash_is_pi_widget_key 가 남긴다.
     if widget_fn is not None and store_key != "_dash_bak_worklog":
         for k in list(st.session_state.keys()):
             if widget_fn(k):
