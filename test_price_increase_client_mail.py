@@ -1069,6 +1069,45 @@ def test_price_table_keeps_only_the_chosen_effective_date():
     assert "07월" not in found[0]
 
 
+def test_editor_edits_stay_put_until_a_real_refresh():
+    """선택·인상단가를 매 실행마다 원본에 다시 넣으면 체크가 되돌아간다."""
+    import inspect
+
+    import price_increase_tab as m
+
+    stored = [
+        {
+            "선택": True,
+            "품목명": "N2 (kg, Bulk)",
+            "기존단가": 310,
+            "인상적용단가": 310,
+            "월평균사용량": 4.7,
+            "비고": "",
+            "최근매출일": "2026-11-01",
+        }
+    ]
+    live = [
+        {
+            "선택": False,
+            "품목명": "N2 (kg, Bulk)",
+            "기존단가": 310,
+            "인상적용단가": 330,
+            "월평균사용량": 4.7,
+            "비고": "",
+        }
+    ]
+    assert m._pi_editor_signature(stored) != m._pi_editor_signature(live)
+    merged = m._pi_merge_editor_items(stored, live)
+    assert merged[0]["선택"] is False
+    assert int(merged[0]["인상적용단가"]) == 330
+    assert merged[0]["최근매출일"] == "2026-11-01"
+    # 같은 내용이면 새로고침 사유가 없다.
+    assert m._pi_editor_signature(merged) == m._pi_editor_signature(live)
+    src = inspect.getsource(m._render_items_table)
+    assert "st.session_state[editor_key] = result" not in src
+    assert src.count("_pi_rerun()") >= 4
+
+
 def test_editor_checkbox_sits_left_of_name_and_old_price_is_optional():
     import price_increase_tab as m
 
