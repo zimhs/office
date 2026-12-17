@@ -1701,7 +1701,8 @@ def _pi_flow_letter_body(text: str) -> str:
 
 _PI_LINE_H = 5.2
 _PI_TIGHT_GAP = 0.6
-_PI_SECTION_GAP = 2.4
+# 보낸 공문보다 1·2·3·4 사이만 조금 넓힌다.
+_PI_SECTION_GAP = 4.0
 # 남는 세로 칸을 항목 사이·표 앞에 나누되, 표는 그보다 위에 둔다.
 _PI_SECTION_EXTRA = 0.72
 _PI_TABLE_EXTRA = 0.48
@@ -3774,6 +3775,9 @@ def _pi_write_print_body(ws, text: str, min_c: int, max_c: int) -> None:
         if idx < len(paras) - 1 and row <= 34:
             ws.row_dimensions[row].height = gap_h
             row += 1
+    # 양식에 남아 있던 빈 문단 높이가 단가표를 아래로 밀지 않게 접는다.
+    for blank in range(row, 35):
+        ws.row_dimensions[blank].height = 0
 
 
 def _pi_print_content_height_pt(ws) -> float:
@@ -3891,6 +3895,13 @@ def _pi_restore_footer_merges(ws) -> None:
     """행 삽입으로 풀린 대표자·회사명 병합을 양식대로 다시 붙인다."""
     rep_row, company_row = _pi_footer_rows(ws)
     if rep_row:
+        # 병합 칸 안에 대표자 글자가 따로 들어 있다. 병합을 풀면 그 글자가 지워진다.
+        kept = ""
+        for col in range(1, 28):
+            value = ws.cell(rep_row, col).value
+            if isinstance(value, str) and "대표자" in value:
+                kept = value
+                break
         _unmerge_row(ws, rep_row)
         for col in range(3, 16):
             value = ws.cell(rep_row, col).value
@@ -3901,6 +3912,8 @@ def _pi_restore_footer_merges(ws) -> None:
         except Exception:
             pass
         name = ws.cell(rep_row, 16)
+        if kept:
+            name.value = kept
         name.alignment = Alignment(horizontal="center", vertical="center", wrap_text=False)
     if company_row and rep_row and company_row - 1 > rep_row:
         line = company_row - 1
