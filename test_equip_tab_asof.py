@@ -94,6 +94,21 @@ class EquipAsofStampTest(unittest.TestCase):
             self.assertEqual(self.ns["get_saved_date"](t8), when)
             self.assertEqual(self.fake_st.session_state["tab7_date"], when)
             self.assertEqual(self.fake_st.session_state["int_date"], when)
+            self.assertEqual(self.fake_st.session_state["_equip_asof_force_tab7_date"], when)
+            self.assertEqual(self.fake_st.session_state["_equip_asof_force_int_date"], when)
+
+    def test_one_sidebar_update_sets_both_tabs(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            t7 = os.path.join(tmp, "tab7_date.txt")
+            t8 = os.path.join(tmp, "tab8_date.txt")
+            self.ns["TAB7_DATE_FILE"] = t7
+            self.ns["TAB8_DATE_FILE"] = t8
+            self.ns["set_saved_date"](t7, datetime.date(2026, 11, 18))
+            self.ns["set_saved_date"](t8, datetime.date(2026, 11, 18))
+            when = datetime.date(2026, 12, 18)
+            self.ns["_stamp_equip_tab_asof"]("tab7", when)
+            self.assertEqual(self.ns["get_saved_date"](t7), when)
+            self.assertEqual(self.ns["get_saved_date"](t8), when)
 
     def test_upload_stamps_once_per_bytes(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -125,6 +140,10 @@ class EquipAsofWiringTest(unittest.TestCase):
         )[0]
         self.assertIn("_equip_asof_tab_for_sidebar_slot(slot)", load)
         self.assertIn("_stamp_equip_tab_asof(_asof_tab)", load)
+        self.assertIn("_equip_asof_date_input(TAB7_DATE_FILE, \"tab7_date\")", self.src)
+        self.assertIn("_equip_asof_date_input(TAB8_DATE_FILE, \"int_date\")", self.src)
+        self.assertNotIn('key="tab7_date"', self.src)
+        self.assertNotIn('key="int_date"', self.src)
         self.assertNotIn('slot in ("sales", "debt") and _asof_tab', load)
 
     def test_uploaders_stamp_tank_vap_integrated(self):

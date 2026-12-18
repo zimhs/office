@@ -16567,14 +16567,42 @@ def set_saved_date(file_path, date_val):
 
 
 def _stamp_equip_tab_asof(tab: str, date_val=None):
-    """설비재고(tab7)·통합탱크(tab8) 기준일을 오늘(KST)로 기입. 다른 탭은 건드리지 않는다."""
+    """사이드바에서 설비·통합탱크를 갱신하면 두 탭 상단 기준일을 그 날짜로 맞춘다."""
     today = date_val or _kst_today()
-    if tab == "tab7":
-        set_saved_date(TAB7_DATE_FILE, today)
-        st.session_state["tab7_date"] = today
-    elif tab == "tab8":
-        set_saved_date(TAB8_DATE_FILE, today)
-        st.session_state["int_date"] = today
+    if tab not in ("tab7", "tab8"):
+        return
+    # 어느 쪽을 불러도 상단 날짜는 같은 업데이트일로 맞춘다.
+    set_saved_date(TAB7_DATE_FILE, today)
+    set_saved_date(TAB8_DATE_FILE, today)
+    st.session_state["tab7_date"] = today
+    st.session_state["int_date"] = today
+    st.session_state["_equip_asof_force_tab7_date"] = today
+    st.session_state["_equip_asof_force_int_date"] = today
+
+
+def _equip_asof_date_input(file_path: str, base_key: str):
+    """기준일 칸. 사이드바가 날짜를 바꾸면 예전 칸 값으로 되돌리지 않는다."""
+    forced = st.session_state.pop(f"_equip_asof_force_{base_key}", None)
+    saved = get_saved_date(file_path)
+    if isinstance(forced, datetime.date):
+        saved = forced
+        set_saved_date(file_path, forced)
+    ver = int(st.session_state.get(f"_equip_asof_ver_{base_key}") or 0)
+    shown = st.session_state.get(f"_equip_asof_shown_{base_key}")
+    if shown != saved.isoformat():
+        ver += 1
+        st.session_state[f"_equip_asof_ver_{base_key}"] = ver
+        st.session_state[f"_equip_asof_shown_{base_key}"] = saved.isoformat()
+    picked = st.date_input(
+        "기준일",
+        value=saved,
+        key=f"{base_key}_v{ver}",
+        label_visibility="collapsed",
+    )
+    if picked != saved:
+        set_saved_date(file_path, picked)
+        st.session_state[f"_equip_asof_shown_{base_key}"] = picked.isoformat()
+    return picked
 
 
 def _stamp_equip_tab_asof_on_new_upload(slot: str, data: bytes) -> None:
@@ -22232,10 +22260,7 @@ def _dash_filter_and_tabs_fragment() -> None:
                     )
                 with t7_c2:
                     st.markdown("<div style='margin-top: 15px;'></div>", unsafe_allow_html=True)
-                    tab7_default = get_saved_date(TAB7_DATE_FILE)
-                    tab7_date = st.date_input("기준일", value=tab7_default, key="tab7_date", label_visibility="collapsed")
-                    if tab7_date != tab7_default:
-                        set_saved_date(TAB7_DATE_FILE, tab7_date)
+                    tab7_date = _equip_asof_date_input(TAB7_DATE_FILE, "tab7_date")
                 if not df_tank.empty or not df_vaporizer.empty:
                     eq_col1, eq_col2, eq_col3, eq_col4 = st.columns(4)
     
@@ -22406,10 +22431,7 @@ def _dash_filter_and_tabs_fragment() -> None:
                     )
                 with t8_c2:
                     st.markdown("<div style='margin-top: 15px;'></div>", unsafe_allow_html=True)
-                    tab8_default = get_saved_date(TAB8_DATE_FILE)
-                    tab8_date = st.date_input("기준일", value=tab8_default, key="int_date", label_visibility="collapsed")
-                    if tab8_date != tab8_default:
-                        set_saved_date(TAB8_DATE_FILE, tab8_date)
+                    tab8_date = _equip_asof_date_input(TAB8_DATE_FILE, "int_date")
     
                 _int_ready = (
                     isinstance(df_int_src, pd.DataFrame)
