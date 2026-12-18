@@ -10489,7 +10489,7 @@ def _industry_detail_target_df(df_ind, industry_name: str, selected_client: str)
 
 
 def _industry_item_user_clients(df_scope, item_name: str) -> list[str]:
-    """범위 안에서 해당 품목을 쓰는 거래처 목록."""
+    """범위 안에서 해당 품목을 쓰는 거래처. 사용량(출고량) 많은 순."""
     if df_scope is None or getattr(df_scope, "empty", True):
         return []
     item = str(item_name or "").strip()
@@ -10498,12 +10498,48 @@ def _industry_item_user_clients(df_scope, item_name: str) -> list[str]:
     sub = df_scope[df_scope["품목명"].astype(str) == item]
     if sub.empty or "거래처" not in sub.columns:
         return []
-    return sorted({str(c).strip() for c in sub["거래처"].tolist() if str(c).strip()})
+    work = sub.copy()
+    work["_client"] = work["거래처"].astype(str).str.strip()
+    work = work[work["_client"] != ""]
+    if work.empty:
+        return []
+    if "출고량" in work.columns:
+        metric = pd.to_numeric(work["출고량"], errors="coerce").fillna(0.0)
+    elif "매출액" in work.columns:
+        metric = pd.to_numeric(work["매출액"], errors="coerce").fillna(0.0)
+    else:
+        metric = 0.0
+    work["_qty"] = metric
+    totals = work.groupby("_client", sort=False)["_qty"].sum()
+    ranked = sorted(totals.items(), key=lambda kv: (-float(kv[1]), str(kv[0])))
+    return [name for name, _qty in ranked]
 
 
 def _industry_item_user_options(industry_name: str, clients) -> list[str]:
-    """품목 사용 거래처 스크롤. 맨 위는 업종(전체)."""
-    return _industry_detail_client_options(industry_name, clients)
+    """품목 사용 거래처 스크롤. 맨 위는 업종(전체), 나머지는 사용량 순을 유지한다."""
+    label = _industry_all_client_label(industry_name)
+    names: list[str] = []
+    seen: set[str] = set()
+    for raw in clients or []:
+        name = str(raw).strip()
+        if not name or name == label or name in seen:
+            continue
+        seen.add(name)
+        names.append(name)
+    return [label] + names
+
+
+def _industry_item_user_view(options, query: str) -> list[str]:
+    """검색해도 전체는 맨 위, 나머지는 사용량 많은 순을 유지한다."""
+    opts = [str(x) for x in (options or []) if str(x).strip()]
+    if not opts:
+        return []
+    head = opts[0]
+    rest = [n for n in opts[1:] if n != head]
+    q = str(query or "").strip().lower()
+    if q:
+        rest = [n for n in rest if q in n.lower()]
+    return [head] + rest
 
 
 def _manual_industry_map_path() -> str:
@@ -19484,15 +19520,10 @@ def _dash_filter_and_tabs_fragment() -> None:
                                             help="목록이 길 때 거래처명으로 좁힙니다.",
                                         )
                                         _iu_q = str(_item_user_search or "").strip()
-                                        _item_user_opts_view = item_user_opts
+                                        _item_user_opts_view = _industry_item_user_view(
+                                            item_user_opts, _iu_q
+                                        )
                                         if _iu_q:
-                                            _item_user_opts_view = [
-                                                item_user_opts[0]
-                                            ] + [
-                                                n
-                                                for n in item_user_opts[1:]
-                                                if _iu_q.lower() in str(n).lower()
-                                            ]
                                             st.caption(
                                                 f"검색 결과: **{max(len(_item_user_opts_view) - 1, 0)}** / "
                                                 f"전체 {max(len(item_user_opts) - 1, 0)}곳"
