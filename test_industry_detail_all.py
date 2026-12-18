@@ -46,6 +46,24 @@ def test_industry_item_user_clients_depends_on_item():
     assert opts[1:] == ["직납A", "직납C"]
 
 
+def test_industry_item_user_search_list_is_usage_desc():
+    df = pd.DataFrame(
+        {
+            "거래처": ["적은곳", "많은곳", "많은곳", "중간곳"],
+            "품목명": ["N2 (kg, Bulk)"] * 4,
+            "출고량": [2, 40, 15, 10],
+            "매출액": [9, 1, 1, 1],
+        }
+    )
+    users = dash_app._industry_item_user_clients(df, "N2 (kg, Bulk)")
+    assert users == ["많은곳", "중간곳", "적은곳"]
+    opts = dash_app._industry_item_user_options("직납처", users)
+    assert opts == ["직납처(전체)", "많은곳", "중간곳", "적은곳"]
+    assert dash_app._industry_item_user_view(opts, "")[0] == "직납처(전체)"
+    assert dash_app._industry_item_user_view(opts, "곳") == opts
+    assert dash_app._industry_item_user_view(opts, "많은") == ["직납처(전체)", "많은곳"]
+
+
 def test_industry_csv_maps_제이아이금속_to_직납처():
     """AR Bulk 직납처 누락 방지 — 제이아이금속은 업체대분류에 직납처로 있어야 한다."""
     from pathlib import Path
