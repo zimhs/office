@@ -110,6 +110,25 @@ class EquipAsofStampTest(unittest.TestCase):
             self.assertEqual(self.ns["get_saved_date"](t7), when)
             self.assertEqual(self.ns["get_saved_date"](t8), when)
 
+    def test_sales_update_date_moves_both_tabs_once(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            t7 = os.path.join(tmp, "tab7_date.txt")
+            t8 = os.path.join(tmp, "tab8_date.txt")
+            self.ns["TAB7_DATE_FILE"] = t7
+            self.ns["TAB8_DATE_FILE"] = t8
+            self.ns["CACHE_DIR"] = tmp
+            self.ns["set_saved_date"](t7, datetime.date(2026, 11, 18))
+            self.ns["set_saved_date"](t8, datetime.date(2026, 11, 18))
+            self.ns["_sync_equip_asof_from_sales_update"]("2026-12-17")
+            self.assertEqual(self.ns["get_saved_date"](t7), datetime.date(2026, 12, 17))
+            self.assertEqual(self.ns["get_saved_date"](t8), datetime.date(2026, 12, 17))
+            self.ns["set_saved_date"](t7, datetime.date(2026, 12, 1))
+            self.ns["_sync_equip_asof_from_sales_update"]("2026-12-17")
+            self.assertEqual(self.ns["get_saved_date"](t7), datetime.date(2026, 12, 1))
+            self.ns["_sync_equip_asof_from_sales_update"]("2026-12-18")
+            self.assertEqual(self.ns["get_saved_date"](t7), datetime.date(2026, 12, 18))
+            self.assertEqual(self.ns["get_saved_date"](t8), datetime.date(2026, 12, 18))
+
     def test_upload_stamps_once_per_bytes(self):
         with tempfile.TemporaryDirectory() as tmp:
             t7 = os.path.join(tmp, "tab7_date.txt")
@@ -140,6 +159,7 @@ class EquipAsofWiringTest(unittest.TestCase):
         )[0]
         self.assertIn("_equip_asof_tab_for_sidebar_slot(slot)", load)
         self.assertIn("_stamp_equip_tab_asof(_asof_tab)", load)
+        self.assertIn("_sync_equip_asof_from_sales_update(latest_update_str)", self.src)
         self.assertIn("_equip_asof_date_input(TAB7_DATE_FILE, \"tab7_date\")", self.src)
         self.assertIn("_equip_asof_date_input(TAB8_DATE_FILE, \"int_date\")", self.src)
         self.assertNotIn('key="tab7_date"', self.src)

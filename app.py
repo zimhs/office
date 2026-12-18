@@ -16605,6 +16605,34 @@ def _equip_asof_date_input(file_path: str, base_key: str):
     return picked
 
 
+def _sync_equip_asof_from_sales_update(update_str: str) -> None:
+    """사이드바 매출 업데이트 날짜가 바뀌면 설비·통합탱크 상단 기준일을 그 날로 맞춘다."""
+    raw = str(update_str or "").strip()[:10]
+    try:
+        day = datetime.datetime.strptime(raw, "%Y-%m-%d").date()
+    except Exception:
+        return
+    marker = os.path.join(CACHE_DIR, "equip_asof_sales_sync.txt")
+    prev = ""
+    try:
+        if os.path.exists(marker):
+            with open(marker, encoding="utf-8") as f:
+                prev = f.read().strip()
+    except Exception:
+        prev = ""
+    if prev == raw:
+        return
+    _stamp_equip_tab_asof("tab7", day)
+    try:
+        parent = os.path.dirname(marker)
+        if parent:
+            os.makedirs(parent, exist_ok=True)
+        with open(marker, "w", encoding="utf-8") as f:
+            f.write(raw)
+    except Exception:
+        pass
+
+
 def _stamp_equip_tab_asof_on_new_upload(slot: str, data: bytes) -> None:
     """사이드바 파일 업로드: 같은 파일이 rerun마다 다시 찍히지 않게 내용 해시로만 기입."""
     tab = _equip_asof_tab_for_sidebar_slot(slot)
@@ -18359,6 +18387,7 @@ def _dash_filter_and_tabs_fragment() -> None:
         latest_dt_overall = full_df["매출일_dt"].max()
         if pd.notnull(latest_dt_overall):
             latest_update_str = latest_dt_overall.strftime("%Y-%m-%d")
+            _sync_equip_asof_from_sales_update(latest_update_str)
         # ==============================================================
         # 필터 영역 (상단 고정은 inject_sticky_tabs_script에서 처리)
         # 맥·iPad·Cloud 공통: 선택 즉시 반영. sticky 재기동 억제로 로딩감 완화.
