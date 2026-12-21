@@ -3059,6 +3059,17 @@ def _mr_live_map_html(sites: list | None = None) -> str:
     else if (code === 3) msg = "위치 요청 시간 초과. 다시 눌러 주세요.";
     setStatus(msg);
   }}
+  function goToMe() {{
+    follow = true;
+    var fb = document.getElementById("follow");
+    if (fb) {{
+      fb.classList.add("on");
+      fb.textContent = "따라가기 ON";
+    }}
+    if (!last || last.lat == null || last.lon == null) return;
+    updateMarker(last.lat, last.lon, last.acc);
+    map.setView([last.lat, last.lon], Math.max(map.getZoom(), 16), {{ animate: true }});
+  }}
   function startWatch() {{
     var geo = getGeo();
     if (!geo) {{
@@ -3123,6 +3134,7 @@ def _mr_live_map_html(sites: list | None = None) -> str:
         ev.stopPropagation();
         startParentWatch();
         startWatch();
+        goToMe();
         btn.textContent = "아이패드 위치 추적 중";
         btn.style.background = "#059669";
       }}, true);
@@ -3141,6 +3153,7 @@ def _mr_live_map_html(sites: list | None = None) -> str:
   document.getElementById("start").addEventListener("click", function () {{
     startParentWatch();
     startWatch();
+    goToMe();
   }});
   document.getElementById("follow").addEventListener("click", function () {{
     follow = !follow;
