@@ -220,6 +220,32 @@ class MarketResearchDirectoryTest(unittest.TestCase):
         self.assertEqual(info["판매점"], 1)
         self.assertEqual(info["전체"], 2)
 
+    def test_hp_gas_tm_lands_in_seoul_and_map_reads_it(self):
+        import os
+        import tempfile
+
+        lat, lon = mr._hp_tm5174_to_wgs84(198615.744403, 452351.438382)
+        self.assertAlmostEqual(lat, 37.574, places=2)
+        self.assertAlmostEqual(lon, 126.985, places=2)
+        raw = (
+            "사업장명,상세영업상태명,업태구분명,제조구분명,도로명주소,지번주소,인허가일자,좌표정보(X),좌표정보(Y)\n"
+            "한국산업가스,영업중,제조,충전,서울특별시 종로구 인사동길 35-4,,2002-09-06,198615.744403,452351.438382\n"
+        ).encode("cp949")
+        frame = mr._hp_gas_directory_from_source(raw)
+        self.assertAlmostEqual(float(frame.iloc[0]["위도"]), 37.574, places=2)
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "hp_gas_directory.csv")
+            frame.to_csv(path, index=False, encoding="utf-8-sig")
+            old = mr.MR_HP_GAS_FILE
+            try:
+                mr.MR_HP_GAS_FILE = path
+                sites, info = mr._mr_hp_gas_sites_for_map()
+            finally:
+                mr.MR_HP_GAS_FILE = old
+        self.assertEqual(info["hp_charger"], 1)
+        self.assertEqual(sites[0]["name"], "한국산업가스")
+        self.assertEqual(sites[0]["kind"], "hp_charger")
+
 
 if __name__ == "__main__":
     unittest.main()
