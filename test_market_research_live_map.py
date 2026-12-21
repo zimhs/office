@@ -99,11 +99,12 @@ class MarketResearchLiveMapTest(unittest.TestCase):
         self.assertIn("leaflet@1.9.4", html)
         self.assertIn("__mrGps", html)
         self.assertIn("setInterval(pullParentGps, 400)", html)
-        self.assertIn("siteList", html)
+        self.assertIn("height:740px", html)
         self.assertIn("extraWrap", html)
         self.assertIn("showSite", html)
         self.assertIn("공급사", html)
-        self.assertIn("표시할 시장조사 업체가 없습니다", html)
+        self.assertNotIn("siteList", html)
+        self.assertNotIn("표시할 시장조사 업체가 없습니다", html)
         self.assertNotIn("kakao.maps.Map", html)
 
     def test_geocode_falls_back_to_area_coords(self):

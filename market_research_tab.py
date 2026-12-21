@@ -2536,26 +2536,17 @@ def _mr_live_map_html(sites: list | None = None) -> str:
   #follow, #base, #sat {{ background:#e2e8f0; color:#0f172a; }}
   #follow.on, #base.on, #sat.on {{ background:#1e293b; color:#fff; }}
   #status {{ font-size:12px; color:#334155; flex:1 1 180px; line-height:1.35; }}
-  #legend {{ padding:4px 10px 0; font-size:12px; color:#475569; }}
+  #legend {{ padding:4px 10px 6px; font-size:12px; color:#475569; }}
   #legend i {{ display:inline-block; width:10px; height:10px; border-radius:50%; margin:0 4px 0 8px; }}
-  #map {{ width:100%; height:520px; }}
-  #siteList {{ max-height:168px; overflow-y:auto; background:#fff; border-top:1px solid #e2e8f0; }}
-  .site-row {{
-    display:block; width:100%; text-align:left; border:0; border-bottom:1px solid #f1f5f9;
-    background:#fff; padding:10px 12px; cursor:pointer; -webkit-tap-highlight-color:transparent;
-  }}
-  .site-row.on {{ background:#fff7ed; }}
-  .site-row .nm {{ display:block; font-size:13px; font-weight:700; color:#0f172a; }}
-  .site-row .ad {{ display:block; font-size:12px; color:#2563eb; text-decoration:underline; margin-top:2px; }}
-  #pickedBox {{ display:none; padding:10px 12px; background:#fff; border-top:1px solid #e2e8f0; }}
-  #pickedBox .k {{ color:#64748b; font-size:11px; }}
-  #pickedName {{ font-size:16px; font-weight:800; color:#0f172a; }}
-  #pickedAddr, #pickedSup {{ font-size:13px; color:#1e293b; margin-top:2px; }}
-  #extraWrap {{ background:#fff; border-top:1px solid #e2e8f0; padding:4px 12px 10px; }}
-  #extraWrap summary {{ font-size:18px; font-weight:800; letter-spacing:2px; color:#64748b; cursor:pointer; list-style:none; }}
-  #extraBody {{ font-size:13px; color:#334155; padding-top:6px; }}
-  #extraBody div {{ margin:4px 0; }}
-  #extraBody span {{ display:inline-block; min-width:72px; color:#64748b; }}
+  #map {{ width:100%; height:740px; }}
+  #pickedBox {{ display:none; padding:6px 10px 8px; background:#fff; border-top:1px solid #e2e8f0; }}
+  #pickedLine {{ font-size:13px; color:#0f172a; line-height:1.35; }}
+  #pickedLine b {{ margin-right:6px; }}
+  #extraWrap {{ margin-top:2px; }}
+  #extraWrap summary {{ font-size:13px; font-weight:700; color:#64748b; cursor:pointer; list-style:none; }}
+  #extraBody {{ font-size:12px; color:#334155; padding-top:4px; }}
+  #extraBody div {{ margin:2px 0; }}
+  #extraBody span {{ display:inline-block; min-width:64px; color:#64748b; }}
 </style>
 </head>
 <body>
@@ -2566,15 +2557,12 @@ def _mr_live_map_html(sites: list | None = None) -> str:
   <button id="sat" type="button">위성</button>
   <span id="status">아이패드에서 파란 버튼을 누른 뒤 위치 권한을 허용하세요.</span>
 </div>
-<div id="legend"><i style="background:#2563eb"></i>내 위치(아이패드) <i style="background:#ea580c"></i>시장조사 업체 · 주소를 누르면 상세</div>
+<div id="legend"><i style="background:#2563eb"></i>내 위치(아이패드) <i style="background:#ea580c"></i>시장조사 업체 · 점을 누르면 상세</div>
 <div id="map"></div>
 <div id="pickedBox">
-  <div id="pickedName"></div>
-  <div><span class="k">주소</span> <span id="pickedAddr"></span></div>
-  <div><span class="k">공급사</span> <span id="pickedSup"></span></div>
+  <div id="pickedLine"></div>
+  <details id="extraWrap"><summary>…</summary><div id="extraBody"></div></details>
 </div>
-<div id="siteList"></div>
-<details id="extraWrap"><summary>…</summary><div id="extraBody">업체를 선택하면 나머지 항목이 여기에 나옵니다.</div></details>
 <script>
 (function () {{
   var DEFAULT_LAT = {MR_LIVE_MAP_DEFAULT_LAT};
@@ -2763,10 +2751,13 @@ def _mr_live_map_html(sites: list | None = None) -> str:
     fb.textContent = "따라가기 OFF";
     var html = "<b>" + esc(p.name) + "</b><br/>주소: " + esc(p.addr) + "<br/>공급사: " + esc(p.sup || "-");
     if (mk) {{ mk.bindPopup(html).openPopup(); }}
-    map.setView([p.lat, p.lon], Math.max(map.getZoom(), 15), {{ animate: true }});
-    document.getElementById("pickedName").textContent = p.name || "";
-    document.getElementById("pickedAddr").textContent = p.addr || "";
-    document.getElementById("pickedSup").textContent = p.sup || "-";
+    if (p.lat != null && p.lon != null) {{
+      map.setView([p.lat, p.lon], Math.max(map.getZoom(), 15), {{ animate: true }});
+    }}
+    var line = esc(p.name);
+    if (p.addr) line += " · " + esc(p.addr);
+    if (p.sup) line += " · " + esc(p.sup);
+    document.getElementById("pickedLine").innerHTML = "<b>" + line + "</b>";
     document.getElementById("pickedBox").style.display = "block";
     var extra = p.extra || {{}};
     var keys = ["조사일","지역","산업단지","업종","사용가스","담당자","연락처","비고","출처"];
@@ -2776,39 +2767,21 @@ def _mr_live_map_html(sites: list | None = None) -> str:
       if (v) lines.push("<div><span>" + esc(k) + "</span> " + esc(v) + "</div>");
     }});
     document.getElementById("extraBody").innerHTML = lines.join("") || "<div>추가 항목 없음</div>";
-    var rows = document.querySelectorAll("#siteList .site-row");
-    rows.forEach(function (el) {{
-      el.classList.toggle("on", el.getAttribute("data-id") === String(p.id));
-    }});
-  }}
-  var siteMarkers = [];
-  var listEl = document.getElementById("siteList");
-  if (!sites || !sites.length) {{
-    listEl.innerHTML = "<div class='site-row'>표시할 시장조사 업체가 없습니다. 화성공장 DB는 제외합니다.</div>";
   }}
   (sites || []).forEach(function (p, i) {{
     p.id = String(i);
-    var m = null;
-    if (p.lat != null && p.lon != null) {{
-      m = L.circleMarker([p.lat, p.lon], {{
-        radius: 7, color: "#ffffff", weight: 1.5, fillColor: "#ea580c", fillOpacity: 0.95
-      }}).addTo(map);
-      m.on("click", function () {{ showSite(p, m); }});
-    }}
-    siteMarkers.push(m);
-    var row = document.createElement("button");
-    row.type = "button";
-    row.className = "site-row";
-    row.setAttribute("data-id", p.id);
-    row.innerHTML = "<span class='nm'>" + esc(p.name) + "</span><span class='ad'>" + esc(p.addr) + "</span>";
-    row.addEventListener("click", function () {{ showSite(p, m); }});
-    listEl.appendChild(row);
+    if (p.lat == null || p.lon == null) return;
+    var m = L.circleMarker([p.lat, p.lon], {{
+      radius: 7, color: "#ffffff", weight: 1.5, fillColor: "#ea580c", fillOpacity: 0.95
+    }}).addTo(map);
+    m.on("click", function () {{ showSite(p, m); }});
   }});
   var withLL = (sites || []).filter(function (p) {{ return p.lat != null && p.lon != null; }});
   if (withLL.length) {{
     var b = L.latLngBounds(withLL.map(function (p) {{ return [p.lat, p.lon]; }}));
     if (b.isValid()) map.fitBounds(b.pad(0.14));
   }}
+  setTimeout(function () {{ try {{ map.invalidateSize(); }} catch (e8) {{}} }}, 250);
   placeParentStartBtn();
   setInterval(pullParentGps, 400);
   window.addEventListener("pagehide", function () {{
@@ -2827,9 +2800,9 @@ def _mr_render_live_map_section() -> None:
     with st.expander(MR_LIVE_MAP_EXPANDER, expanded=_mr_is_touch_ui()):
         st.caption(
             "위치는 **이 화면을 연 아이패드(또는 휴대폰) GPS**입니다. "
-            "**화성공장 DB는 제외**하고 시장조사한 업체만 주황 점으로 건건이 표시합니다. "
-            "주소를 누르면 지도에 **업체명·주소·공급사**가 바로 뜨고, "
-            "나머지 항목은 지도 아래 **…** 에 나옵니다."
+            "**화성공장 DB는 제외**하고 시장조사한 업체만 주황 점으로 표시합니다. "
+            "점을 누르면 지도에 **업체명·주소·공급사**가 뜨고, "
+            "나머지 항목은 아래 **…** 에만 나옵니다."
         )
         sites: list[dict] = []
         try:
@@ -2848,7 +2821,7 @@ def _mr_render_live_map_section() -> None:
         try:
             import streamlit.components.v1 as components
 
-            components.html(_mr_live_map_html(sites), height=980, scrolling=True)
+            components.html(_mr_live_map_html(sites), height=860, scrolling=False)
         except Exception as e:
             st.error(f"현장 지도를 불러오지 못했습니다: {e}")
 
