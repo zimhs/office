@@ -81,11 +81,22 @@ class MarketResearchLiveMapTest(unittest.TestCase):
 
     def test_spread_duplicate_coords(self):
         pts = [
-            {"lat": 37.2, "lon": 126.83, "name": "A"},
-            {"lat": 37.2, "lon": 126.83, "name": "B"},
+            {"lat": 37.2, "lon": 126.83, "name": "A", "how": "approx"},
+            {"lat": 37.2, "lon": 126.83, "name": "B", "how": "approx"},
         ]
         out = self.mr._mr_spread_duplicate_coords(pts)
         self.assertNotEqual((out[0]["lat"], out[0]["lon"]), (out[1]["lat"], out[1]["lon"]))
+
+    def test_spread_keeps_kakao_address_coords(self):
+        pts = [
+            {"lat": 37.16911, "lon": 127.08858, "name": "금강쿼츠", "how": "kakao"},
+            {"lat": 37.16911, "lon": 127.08858, "name": "옆건물", "how": "cache"},
+        ]
+        out = self.mr._mr_spread_duplicate_coords(pts)
+        self.assertAlmostEqual(out[0]["lat"], 37.16911, places=5)
+        self.assertAlmostEqual(out[0]["lon"], 127.08858, places=5)
+        self.assertAlmostEqual(out[1]["lat"], 37.16911, places=5)
+        self.assertAlmostEqual(out[1]["lon"], 127.08858, places=5)
 
     def test_html_uses_ipad_watchposition_and_vworld(self):
         html = self.mr._mr_live_map_html()
@@ -106,6 +117,105 @@ class MarketResearchLiveMapTest(unittest.TestCase):
         self.assertNotIn("siteList", html)
         self.assertNotIn("표시할 시장조사 업체가 없습니다", html)
         self.assertNotIn("kakao.maps.Map", html)
+
+    def test_geocode_uses_kakao_address_not_complex_centroid(self):
+        rows = [
+            {
+                "name": "(주)금강쿼츠",
+                "addr": "경기도 화성시 방교동 835-6번지",
+                "sup": "디아이지",
+                "extra": {"지역": "화성", "산업단지": "화성동탄일반산업단지"},
+            }
+        ]
+        with patch.object(self.mr, "_mr_load_geocode_cache", return_value={}):
+            with patch.object(
+                self.mr, "_mr_kakao_geocode_one", return_value=(37.16911, 127.08858)
+            ):
+                with patch.object(self.mr, "_mr_load_json_cache", return_value={}):
+                    with patch.object(self.mr, "_mr_save_geocode_cache"):
+                        pts, info = self.mr._mr_geocode_survey_sites(rows, budget=5)
+        self.assertEqual(len(pts), 1)
+        self.assertAlmostEqual(pts[0]["lat"], 37.16911, places=4)
+        self.assertAlmostEqual(pts[0]["lon"], 127.08858, places=4)
+        self.assertNotEqual(round(pts[0]["lat"], 3), 37.199)
+        self.assertEqual(info["api_hits"], 1)
+        self.assertEqual(info["approx"], 0)
+
+    def test_addr_looks_specific_for_lot_and_road(self):
+        self.assertTrue(self.mr._mr_addr_looks_specific("경기도 화성시 방교동 835-6번지"))
+        self.assertTrue(self.mr._mr_addr_looks_specific("동탄산단6길15-13"))
+        self.assertTrue(self.mr._mr_addr_looks_specific("동탄산단6길 19"))
+        self.assertFalse(self.mr._mr_addr_looks_specific("화성동탄일반산업단지"))
+        self.assertFalse(self.mr._mr_addr_looks_specific("동탄"))
+        self.assertFalse(self.mr._mr_addr_looks_specific("평택"))
+
+    def test_kakao_queries_prefix_region_on_short_addr(self):
+        qs = self.mr._mr_kakao_query_strings("제3공단3길52", "안성")
+        self.assertTrue(any("경기도 안성시" in q and "제3공단3길" in q for q in qs))
+        self.assertIn("경기도 안성시 제3공단3길 52", qs)
+        full = self.mr._mr_kakao_query_strings("경기도 화성시 방교동 835-6번지", "화성")
+        self.assertTrue(all("경기도 안성시" not in q for q in full))
+        self.assertFalse(any(q.startswith("경기도 화성시 경기도") for q in full))
+
+    def test_geocode_passes_region_and_avoids_anseong_city_hall(self):
+        rows = [
+            {
+                "name": "유한홀로텍",
+                "addr": "제3공단3길52",
+                "sup": "",
+                "extra": {"지역": "안성"},
+            }
+        ]
+        with patch.object(self.mr, "_mr_load_geocode_cache", return_value={}):
+            with patch.object(
+                self.mr, "_mr_kakao_geocode_one", return_value=(36.97198, 127.26804)
+            ) as kakao:
+                with patch.object(self.mr, "_mr_load_json_cache", return_value={}):
+                    with patch.object(self.mr, "_mr_save_geocode_cache"):
+                        pts, info = self.mr._mr_geocode_survey_sites(rows, budget=5)
+        kakao.assert_called()
+        self.assertEqual(kakao.call_args.kwargs.get("region"), "안성")
+        self.assertAlmostEqual(pts[0]["lat"], 36.97198, places=4)
+        self.assertGreater(abs(pts[0]["lat"] - 37.008), 0.02)
+        self.assertGreater(abs(pts[0]["lon"] - 127.279), 0.005)
+
+    def test_dongtan_area_coords_are_bangyo_not_posco_theshop(self):
+        gen = self.mr.MR_AREA_COORDS["화성동탄일반산업단지"]
+        self.assertAlmostEqual(gen[0], 37.167, places=3)
+        self.assertAlmostEqual(gen[1], 127.090, places=3)
+        hi = self.mr.MR_AREA_COORDS["화성동탄도시첨단산업단지"]
+        self.assertAlmostEqual(hi[0], 37.211, places=3)
+        self.assertAlmostEqual(hi[1], 127.089, places=3)
+        dong = self.mr.MR_AREA_COORDS["동탄"]
+        self.assertAlmostEqual(dong[0], 37.167, places=3)
+        self.assertAlmostEqual(dong[1], 127.090, places=3)
+        lat, lon = self.mr._mr_approx_coords(
+            "경기도 화성시 방교동", "화성", "화성동탄일반산업단지"
+        )
+        self.assertAlmostEqual(lat, 37.167, places=3)
+        self.assertAlmostEqual(lon, 127.090, places=3)
+        self.assertGreater(abs(lat - 37.199), 0.01)
+        self.assertGreater(abs(lon - 127.070), 0.01)
+
+    def test_vague_complex_addr_skips_kakao_and_uses_bangyo_centroid(self):
+        rows = [
+            {
+                "name": "단지업체",
+                "addr": "화성동탄일반산업단지",
+                "sup": "",
+                "extra": {"지역": "화성", "산업단지": "화성동탄일반산업단지"},
+            }
+        ]
+        with patch.object(self.mr, "_mr_load_geocode_cache", return_value={}):
+            with patch.object(self.mr, "_mr_kakao_geocode_one") as kakao:
+                with patch.object(self.mr, "_mr_load_json_cache", return_value={}):
+                    pts, info = self.mr._mr_geocode_survey_sites(rows, budget=5)
+        kakao.assert_not_called()
+        self.assertEqual(pts[0]["how"], "approx")
+        self.assertAlmostEqual(pts[0]["lat"], 37.167, places=3)
+        self.assertAlmostEqual(pts[0]["lon"], 127.090, places=3)
+        self.assertEqual(info["api_hits"], 0)
+        self.assertEqual(info["approx"], 1)
 
     def test_geocode_falls_back_to_area_coords(self):
         rows = [
@@ -142,6 +252,9 @@ class MarketResearchLiveMapTest(unittest.TestCase):
         self.assertIn("조사가스", html)
         self.assertIn("신일가스", html)
         self.assertIn("화성시 팔탄면", html)
+        self.assertIn('p.how === "approx"', html)
+        self.assertIn("#94a3b8", html)
+        self.assertIn("#ea580c", html)
 
     def test_tab_wires_section_only_in_market_research(self):
         with open(self.mr.__file__, encoding="utf-8") as f:

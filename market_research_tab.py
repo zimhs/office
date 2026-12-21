@@ -2205,12 +2205,12 @@ MR_VWORLD_HYBRID = "https://xdworld.vworld.kr/2d/Hybrid/service/{z}/{x}/{y}.png"
 MR_KAKAO_REST_KEY = "21a8c4d7312051598c2e05dba0b9c0c7"
 MR_MAP_GEOCODE_FILE = os.path.join(MR_CACHE_DIR, "map_geocode.json")
 MR_TAB6_GEOCODE_FILE = os.path.join("uploaded_cache", "kakao_geocode_cache.json")
-MR_MAP_GEOCODE_BUDGET = 0
-MR_MAP_SITE_LIMIT = 400
+MR_MAP_GEOCODE_BUDGET = 12
+MR_MAP_SITE_LIMIT = 2500
 # 카카오 좌표가 없어도 단지·지역으로 바로 찍기 (Cloud에서 API가 막히면 지도가 비던 문제)
 MR_AREA_COORDS: dict[str, tuple[float, float]] = {
-    "화성동탄도시첨단산업단지": (37.204, 127.083),
-    "화성동탄일반산업단지": (37.199, 127.070),
+    "화성동탄도시첨단산업단지": (37.211, 127.089),
+    "화성동탄일반산업단지": (37.167, 127.090),
     "화성발안일반산업단지": (37.132, 126.876),
     "화성바이오밸리일반산업단지": (37.168, 126.821),
     "화성전곡해양일반산업단지": (37.188, 126.646),
@@ -2232,7 +2232,7 @@ MR_AREA_COORDS: dict[str, tuple[float, float]] = {
     "평택일반산업단지": (37.020, 127.090),
     "안성일반산업단지": (37.010, 127.280),
     "용인테크노밸리일반산업단지": (37.240, 127.100),
-    "동탄": (37.200, 127.072),
+    "동탄": (37.167, 127.090),
     "발안": (37.132, 126.876),
     "향남": (37.132, 126.918),
     "팔탄": (37.132, 126.876),
@@ -2403,23 +2403,132 @@ def _mr_save_geocode_cache(cache: dict) -> None:
         pass
 
 
-def _mr_kakao_json(url: str, key: str, timeout: float = 2.5) -> dict:
-    req = urllib.request.Request(url, headers={"Authorization": f"KakaoAK {key}"})
+def _mr_kakao_json(url: str, key: str, timeout: float = 2.0) -> dict:
+    headers = {"Authorization": f"KakaoAK {key}"}
+    try:
+        import requests
+
+        res = requests.get(url, headers=headers, timeout=timeout)
+        if res.status_code != 200:
+            return {}
+        data = res.json()
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        pass
+    req = urllib.request.Request(url, headers=headers)
     with urllib.request.urlopen(req, timeout=timeout) as resp:
         return json.loads(resp.read().decode("utf-8"))
 
 
-def _mr_kakao_geocode_one(name: str, addr: str, key: str = MR_KAKAO_REST_KEY) -> tuple[float | None, float | None]:
-    """주소 우선, 실패 시 상호 키워드. 카카오맵 탭과 같은 REST."""
-    clean_addr = re.sub(r"\(.*?\)|\[.*?\]", "", addr or "")
-    clean_addr = clean_addr.split(",")[0].strip()
-    queries: list[tuple[str, str]] = []
-    if clean_addr:
-        queries.append(("address", clean_addr))
-        queries.append(("keyword", clean_addr))
-    if name:
-        queries.append(("keyword", name))
-    for kind, q in queries:
+def _mr_addr_looks_specific(addr: str) -> bool:
+    """로·길·지번이 있으면 카카오 검색. '동탄'·단지명만 있으면 근사 좌표."""
+    s = _s(addr)
+    if not s:
+        return False
+    if re.search(r"(로|길)", s) and re.search(r"\d", s):
+        return True
+    if re.search(r"(동|리)\s*\d", s):
+        return True
+    if "번지" in s:
+        return True
+    if re.search(r"\d+-\d+", s):
+        return True
+    return False
+
+
+def _mr_addr_has_sigun(addr: str) -> bool:
+    """시·군·구가 있으면 카카오가 도시를 가릴 수 있음."""
+    return bool(re.search(r"[가-힣]+(특별시|광역시|특별자치시|특별자치도|시|군|구)", _s(addr)))
+
+
+MR_REGION_GEOCODE_PREFIX: dict[str, str] = {
+    "화성": "경기도 화성시",
+    "동탄": "경기도 화성시",
+    "발안": "경기도 화성시",
+    "향남": "경기도 화성시",
+    "팔탄": "경기도 화성시",
+    "평택": "경기도 평택시",
+    "안성": "경기도 안성시",
+    "오산": "경기도 오산시",
+    "용인": "경기도 용인시",
+    "수원": "경기도 수원시",
+    "안산": "경기도 안산시",
+    "시흥": "경기도 시흥시",
+    "군포": "경기도 군포시",
+    "의왕": "경기도 의왕시",
+    "성남": "경기도 성남시",
+    "부천": "경기도 부천시",
+    "김포": "경기도 김포시",
+    "안양": "경기도 안양시",
+    "이천": "경기도 이천시",
+    "여주": "경기도 여주시",
+    "광주": "경기도 광주시",
+    "경기광주": "경기도 광주시",
+    "인천": "인천광역시",
+    "서울": "서울특별시",
+    "대전": "대전광역시",
+    "아산": "충청남도 아산시",
+    "천안": "충청남도 천안시",
+    "당진": "충청남도 당진시",
+    "충남": "충청남도",
+    "충북": "충청북도",
+    "진천": "충청북도 진천군",
+    "음성": "충청북도 음성군",
+}
+
+
+def _mr_region_geocode_prefix(region: str) -> str:
+    r = _s(region)
+    if not r or r in ("미분류",):
+        return ""
+    if r in MR_REGION_GEOCODE_PREFIX:
+        return MR_REGION_GEOCODE_PREFIX[r]
+    if _mr_addr_has_sigun(r) or r.endswith("도"):
+        return r
+    return f"경기도 {r}"
+
+
+def _mr_kakao_query_strings(addr: str, region: str = "") -> list[str]:
+    """짧은 공단길에 시·군이 없으면 지역을 앞에 붙인다."""
+    clean = re.sub(r"\(.*?\)|\[.*?\]", "", addr or "")
+    clean = clean.split(",")[0].strip()
+    clean = re.sub(r"\s*외\s*\d+.*$", "", clean).strip()
+    out: list[str] = []
+
+    def add(q: str) -> None:
+        q = re.sub(r"\s+", " ", q).strip()
+        if q and q not in out:
+            out.append(q)
+
+    if not clean:
+        return out
+    spaced = re.sub(r"(로|길|리)(\d)", r"\1 \2", clean)
+    prefix = ""
+    if not _mr_addr_has_sigun(clean):
+        prefix = _mr_region_geocode_prefix(region)
+    if prefix:
+        add(f"{prefix} {spaced}")
+        add(f"{prefix} {clean}")
+    add(spaced)
+    add(clean)
+    return out
+
+
+def _mr_kakao_geocode_one(
+    name: str,
+    addr: str,
+    key: str = MR_KAKAO_REST_KEY,
+    region: str = "",
+) -> tuple[float | None, float | None]:
+    """지번·도로명 주소 검색. 상호만으로 검색하지 않음(엉뚱한 곳이 찍힘)."""
+    queries = _mr_kakao_query_strings(addr, region)
+    kinds_and_qs: list[tuple[str, str]] = []
+    for q in queries:
+        kinds_and_qs.append(("address", q))
+        kinds_and_qs.append(("keyword", q))
+    if not queries and name:
+        kinds_and_qs.append(("keyword", name))
+    for kind, q in kinds_and_qs:
         if not q:
             continue
         path = "address" if kind == "address" else "keyword"
@@ -2444,9 +2553,11 @@ def _mr_kakao_geocode_one(name: str, addr: str, key: str = MR_KAKAO_REST_KEY) ->
 
 
 def _mr_spread_duplicate_coords(points: list[dict]) -> list[dict]:
-    """같은 좌표를 살짝 벌려 건건이 보이게."""
+    """근사 좌표만 살짝 벌림. 카카오 주소 좌표는 그대로 둔다."""
     groups: dict[tuple[float, float], list[int]] = {}
     for i, p in enumerate(points):
+        if str(p.get("how") or "") != "approx":
+            continue
         try:
             key = (round(float(p["lat"]), 5), round(float(p["lon"]), 5))
         except (KeyError, TypeError, ValueError):
@@ -2470,7 +2581,11 @@ def _mr_geocode_survey_sites(rows: list[dict], *, budget: int = MR_MAP_GEOCODE_B
     if not rows:
         return [], info
     cache = _mr_load_geocode_cache()
-    ours = _mr_load_json_cache(MR_MAP_GEOCODE_FILE)
+    ours = {
+        k: v
+        for k, v in _mr_load_json_cache(MR_MAP_GEOCODE_FILE).items()
+        if isinstance(k, str) and not str(k).startswith("Z")
+    }
     dirty = False
     left = int(budget)
     points: list[dict] = []
@@ -2479,17 +2594,21 @@ def _mr_geocode_survey_sites(rows: list[dict], *, budget: int = MR_MAP_GEOCODE_B
         addr = _s(row.get("addr"))
         extra = row.get("extra") or {}
         lat, lon = _mr_cache_lookup_latlon(cache, name, addr)
+        how = "none"
         if lat is not None:
             info["cache_hits"] += 1
-        if lat is None and left > 0:
-            lat, lon = _mr_kakao_geocode_one(name, addr)
+            how = "cache"
+        if lat is None and left > 0 and _mr_addr_looks_specific(addr):
+            lat, lon = _mr_kakao_geocode_one(
+                name, addr, region=_s(extra.get("지역"))
+            )
             left -= 1
             info["api_hits"] += 1
             if lat is not None:
+                how = "kakao"
                 ours[_mr_geocode_cache_key(name, addr)] = {"lat": lat, "lon": lon}
                 cache[_mr_geocode_cache_key(name, addr)] = {"lat": lat, "lon": lon}
                 dirty = True
-        how = "kakao" if lat is not None else "none"
         if lat is None:
             lat, lon = _mr_approx_coords(
                 addr,
@@ -2557,7 +2676,7 @@ def _mr_live_map_html(sites: list | None = None) -> str:
   <button id="sat" type="button">위성</button>
   <span id="status">아이패드에서 파란 버튼을 누른 뒤 위치 권한을 허용하세요.</span>
 </div>
-<div id="legend"><i style="background:#2563eb"></i>내 위치(아이패드) <i style="background:#ea580c"></i>시장조사 업체 · 점을 누르면 상세</div>
+<div id="legend"><i style="background:#2563eb"></i>내 위치(아이패드) <i style="background:#ea580c"></i>지번·도로명 <i style="background:#94a3b8"></i>단지·지역 근사 · 점을 누르면 상세</div>
 <div id="map"></div>
 <div id="pickedBox">
   <div id="pickedLine"></div>
@@ -2771,8 +2890,9 @@ def _mr_live_map_html(sites: list | None = None) -> str:
   (sites || []).forEach(function (p, i) {{
     p.id = String(i);
     if (p.lat == null || p.lon == null) return;
+    var fill = (p.how === "approx") ? "#94a3b8" : "#ea580c";
     var m = L.circleMarker([p.lat, p.lon], {{
-      radius: 7, color: "#ffffff", weight: 1.5, fillColor: "#ea580c", fillOpacity: 0.95
+      radius: 7, color: "#ffffff", weight: 1.5, fillColor: fill, fillOpacity: 0.95
     }}).addTo(map);
     m.on("click", function () {{ showSite(p, m); }});
   }});
@@ -2800,7 +2920,7 @@ def _mr_render_live_map_section() -> None:
     with st.expander(MR_LIVE_MAP_EXPANDER, expanded=_mr_is_touch_ui()):
         st.caption(
             "위치는 **이 화면을 연 아이패드(또는 휴대폰) GPS**입니다. "
-            "**화성공장 DB는 제외**하고 시장조사한 업체만 주황 점으로 표시합니다. "
+            "**화성공장 DB는 제외**하고 시장조사한 업체만 점으로 표시합니다. "
             "점을 누르면 지도에 **업체명·주소·공급사**가 뜨고, "
             "나머지 항목은 아래 **…** 에만 나옵니다."
         )
@@ -2810,11 +2930,13 @@ def _mr_render_live_map_section() -> None:
                 df, _, _, _ = _mr_load_tab_bundle()
                 raw_sites, skipped_empty = _mr_survey_sites_for_map(df)
                 sites, geo_info = _mr_geocode_survey_sites(raw_sites)
+            exact_n = sum(1 for s in sites if s.get("how") in ("cache", "kakao"))
             st.caption(
                 f"시장조사 {len(sites):,}곳 표시 · 화성공장 DB 제외 · "
                 f"주소없음 {skipped_empty:,} · "
-                f"캐시 {geo_info.get('cache_hits', 0):,} · "
-                f"근사위치 {geo_info.get('approx', 0):,}"
+                f"카카오주소 {exact_n:,} · "
+                f"근사위치 {geo_info.get('approx', 0):,} "
+                f"(주황=지번·도로명, 회색=단지·지역 근사)"
             )
         except Exception as e:
             st.warning(f"시장조사 위치를 불러오지 못했습니다: {e}")
