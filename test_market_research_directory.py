@@ -255,10 +255,6 @@ class MarketResearchDirectoryTest(unittest.TestCase):
             "대분류,사업장명,도로명주소,지번주소,시도,시군구,업태,제조구분,영업상태,인허가일자\n"
             "충전소,신진가스텍(주),대구광역시 서구 와룡로 430 (이현동),,대구광역시,서구,제조,충전,영업중,1982-06-22\n"
         )
-        source = (
-            "사업장명,상세영업상태명,업태구분명,제조구분명,도로명주소,지번주소,인허가일자,좌표정보(X),좌표정보(Y)\n"
-            "신진가스텍(주),영업중,제조,충전,대구광역시 서구 와룡로 430 (이현동),,1982-06-22,198615.744403,452351.438382\n"
-        ).encode("cp949")
         with tempfile.TemporaryDirectory() as tmp:
             path = os.path.join(tmp, "hp_gas_directory.csv")
             with open(path, "w", encoding="utf-8-sig") as f:
@@ -266,14 +262,14 @@ class MarketResearchDirectoryTest(unittest.TestCase):
             old = mr.MR_HP_GAS_FILE
             try:
                 mr.MR_HP_GAS_FILE = path
-                with patch.object(mr, "_hp_gas_fetch_source", return_value=source):
+                with patch.object(mr, "_hp_gas_fetch_source", side_effect=AssertionError("탭 열기에서 받지 않음")):
                     sites, info = mr._mr_hp_gas_sites_for_map()
             finally:
                 mr.MR_HP_GAS_FILE = old
         names = [s["name"] for s in sites]
         self.assertIn("신진가스텍(주)", names)
         self.assertEqual(info["hp_charger"], 1)
-        self.assertAlmostEqual(sites[0]["lat"], 37.574, places=2)
+        self.assertTrue(33.0 <= sites[0]["lat"] <= 39.6)
 
 
 if __name__ == "__main__":
