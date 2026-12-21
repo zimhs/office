@@ -2133,10 +2133,7 @@ def _mr_filter_and_results_body(
     n_view = len(view)
     cap_c, dl_c = st.columns([2.4, 1])
     with cap_c:
-        st.caption(
-            f"검색 결과 **{n_view:,}**건 · 화면에 {min(n_view, limit):,}건 표시 · "
-            "**지도로 볼 업체**에서 이름을 고르면 아래에 지도가 열립니다"
-        )
+        st.caption(f"검색 결과 **{n_view:,}**건 · 화면에 {min(n_view, limit):,}건 표시")
         if n_view > limit and limit < _MR_DISPLAY_LIMIT_MAX:
             if st.button(
                 f"더 보기 (최대 {_MR_DISPLAY_LIMIT_MAX:,}건)",
@@ -2165,9 +2162,10 @@ def _mr_filter_and_results_body(
     )
 
     if mode == "통합 목록":
-        _mr_pickable_company_table(
-            view[show_cols].head(limit) if show_cols else view.head(limit),
-            key="mr_tbl_main",
+        st.dataframe(
+            view[show_cols].head(limit),
+            width="stretch",
+            hide_index=True,
             height=480,
         )
     elif mode == "지역별":
@@ -2185,8 +2183,8 @@ def _mr_filter_and_results_body(
             opts = region_counts["지역"].tolist() or ["미분류"]
             pick = st.selectbox("지역 상세", options=opts, key="mr_region_pick_v6")
             sub = view[view["지역"] == pick][show_cols]
-            st.caption(f"{pick} · {len(sub):,}건 · 행을 클릭하면 아래에 지도")
-            _mr_pickable_company_table(sub.head(limit), key="mr_tbl_region", height=400)
+            st.caption(f"{pick} · {len(sub):,}건")
+            st.dataframe(sub.head(limit), width="stretch", hide_index=True, height=400)
     elif mode == "공급사별":
         cnt: Counter[str] = Counter()
         for s in view["공급사"].astype(str):
@@ -2215,9 +2213,9 @@ def _mr_filter_and_results_body(
                         re.escape(pick_s), regex=True, na=False
                     )
                 ][show_cols]
-                st.caption(f"{pick_s} · {len(sub):,}건 · 행을 클릭하면 아래에 지도")
-                _mr_pickable_company_table(
-                    sub.head(limit), key="mr_tbl_sup", height=400
+                st.caption(f"{pick_s} · {len(sub):,}건")
+                st.dataframe(
+                    sub.head(limit), width="stretch", hide_index=True, height=400
                 )
     elif mode == "화성공장 DB":
         fac = (
@@ -2233,9 +2231,10 @@ def _mr_filter_and_results_body(
             fac2 = fac[
                 fac["_search"].str.contains(qq.casefold(), regex=False, na=False)
             ]
-        _mr_pickable_company_table(
-            fac2[show_cols].head(limit) if show_cols else fac2.head(limit),
-            key="mr_tbl_fac",
+        st.dataframe(
+            fac2[show_cols].head(limit),
+            width="stretch",
+            hide_index=True,
             height=440,
         )
     else:
@@ -2255,8 +2254,8 @@ def _mr_filter_and_results_body(
                 "산업단지 상세", options=opts_cx, key="mr_complex_pick_v6"
             )
             sub = view[view["산업단지"] == pick_cx][show_cols]
-            st.caption(f"{pick_cx} · {len(sub):,}건 · 행을 클릭하면 아래에 지도")
-            _mr_pickable_company_table(sub.head(limit), key="mr_tbl_cx", height=400)
+            st.caption(f"{pick_cx} · {len(sub):,}건")
+            st.dataframe(sub.head(limit), width="stretch", hide_index=True, height=400)
     if latest_update_str:
         st.caption(f"대시보드 기준 시각: {latest_update_str}")
 
@@ -2426,7 +2425,6 @@ MR_AREA_COORDS: dict[str, tuple[float, float]] = {
     "천안": (36.815, 127.114),
 }
 MR_MAP_EXTRA_KEYS = (
-    "대분류",
     "조사일",
     "지역",
     "산업단지",
@@ -2938,184 +2936,9 @@ def _mr_direct_sites_for_map() -> tuple[list[dict], dict]:
     return points, info
 
 
-def _mr_dataframe_selected_rows(state) -> list[int]:
-    """st.dataframe on_select 결과에서 선택된 행 번호."""
-    if state is None:
-        return []
-    try:
-        if isinstance(state, dict):
-            sel = state.get("selection") or {}
-            rows = sel.get("rows") if isinstance(sel, dict) else []
-        else:
-            sel = getattr(state, "selection", None)
-            if sel is None:
-                return []
-            rows = sel.get("rows") if isinstance(sel, dict) else getattr(sel, "rows", None)
-        return [int(x) for x in list(rows or [])]
-    except Exception:
-        return []
-
-
-def _mr_map_kind_from_category(cat: str) -> str:
-    c = _s(cat)
-    if c == "충전소":
-        return "charger"
-    if c == "판매점":
-        return "shop"
-    return "survey"
-
-
-def _mr_map_site_from_record(rec) -> dict | None:
-    """목록 한 행 → 지도 한 점(카카오 캐시·주소검색, 없으면 근사)."""
-    if rec is None:
-        return None
-    if hasattr(rec, "to_dict"):
-        try:
-            rec = rec.to_dict()
-        except Exception:
-            pass
-    if not isinstance(rec, dict):
-        return None
-    name = _s(rec.get("업체명"))
-    addr = _s(rec.get("주소"))
-    region = _s(rec.get("지역"))
-    if len(name) < 2:
-        return None
-    if not addr:
-        addr = region or _s(rec.get("산업단지"))
-    extra = {k: _s(rec.get(k)) for k in MR_MAP_EXTRA_KEYS}
-    extra["대분류"] = _s(rec.get("대분류")) or extra.get("대분류") or ""
-    pts, _info = _mr_geocode_survey_sites(
-        [
-            {
-                "name": name,
-                "addr": addr,
-                "sup": _s(rec.get("공급사")),
-                "extra": extra,
-            }
-        ],
-        budget=1,
-    )
-    if not pts:
-        return None
-    p = dict(pts[0])
-    kind = _mr_map_kind_from_category(extra.get("대분류"))
-    if kind != "survey":
-        p["kind"] = kind
-    p["focus"] = True
-    return p
-
-
-def _mr_render_site_map(rec) -> None:
-    """한 업체 레코드를 바로 아래 지도에 표시."""
-    site = _mr_map_site_from_record(rec)
-    if not site or site.get("lat") is None:
-        st.info("이 업체는 주소가 없어 지도에 표시하지 못했습니다.")
-        return
-    how = _s(site.get("how"))
-    loc_note = "카카오 주소" if how in ("cache", "kakao") else "근사 위치"
-    st.caption(
-        f"📍 **{_s(site.get('name'))}** · {_s(site.get('addr')) or '-'} · {loc_note}"
-    )
-    try:
-        import streamlit.components.v1 as components
-
-        components.html(
-            _mr_live_map_html([site], focus=site),
-            height=640,
-            scrolling=False,
-        )
-    except Exception as e:
-        st.error(f"선택 위치를 지도에 표시하지 못했습니다: {e}")
-
-
-def _mr_render_picked_map(shown: pd.DataFrame, event) -> None:
-    """표에서 고른 업체를 바로 아래 지도에 표시."""
-    rows = _mr_dataframe_selected_rows(event)
-    if not rows or shown is None or getattr(shown, "empty", True):
-        return
-    try:
-        rec = shown.iloc[int(rows[0])]
-    except Exception:
-        return
-    _mr_render_site_map(rec)
-
-
-def _mr_pickable_company_table(
-    shown: pd.DataFrame, *, key: str, height: int = 480
-) -> None:
-    """업체 선택(셀렉트) 또는 표 행 클릭 → 아래 지도.
-
-    Streamlit 표 셀 클릭은 브라우저·fragment에서 종종 무시되므로
-    업체 선택칸을 기본 동작으로 둔다.
-    """
-    if shown is None or getattr(shown, "empty", True):
-        st.dataframe(shown, width="stretch", hide_index=True, height=height)
-        return
-    work = shown.reset_index(drop=True)
-    n = len(work)
-    none_opt = ""
-    sel_key = key + "_co"
-
-    def _fmt(x: str) -> str:
-        if x == none_opt:
-            return "업체를 선택하면 아래에 지도가 열립니다"
-        try:
-            i = int(x)
-            r = work.iloc[i]
-            name = _s(r.get("업체명"))
-            addr = _s(r.get("주소"))
-            return f"{name}  ·  {addr}" if addr else name
-        except Exception:
-            return str(x)
-
-    opts = [none_opt] + [str(i) for i in range(n)]
-    picked = st.selectbox(
-        "지도로 볼 업체",
-        options=opts,
-        format_func=_fmt,
-        key=sel_key,
-        help="업체명을 고르면 아래에 위치가 표시됩니다. 표 왼쪽 선택칸을 눌러도 됩니다.",
-    )
-
-    def _on_tbl_select() -> None:
-        rows = _mr_dataframe_selected_rows(st.session_state.get(key))
-        if not rows:
-            return
-        try:
-            st.session_state[sel_key] = str(int(rows[0]))
-        except Exception:
-            pass
-
-    event = st.dataframe(
-        work,
-        width="stretch",
-        hide_index=True,
-        height=height,
-        on_select=_on_tbl_select,
-        selection_mode="single-row",
-        key=key,
-    )
-    idx = None
-    if picked not in (None, none_opt):
-        try:
-            idx = int(picked)
-        except (TypeError, ValueError):
-            idx = None
-    if idx is None:
-        rows = _mr_dataframe_selected_rows(event)
-        if rows:
-            idx = int(rows[0])
-    if idx is not None and 0 <= idx < n:
-        _mr_render_site_map(work.iloc[idx])
-
-
-def _mr_live_map_html(sites: list | None = None, focus=None) -> str:
+def _mr_live_map_html(sites: list | None = None) -> str:
     """아이패드 GPS + 시장조사 업체 마커(화성공장 DB 제외)."""
     sites_js = json.dumps(sites or [], ensure_ascii=False).replace("<", "\\u003c")
-    focus_obj = focus if isinstance(focus, dict) else {}
-    focus_js = json.dumps(focus_obj, ensure_ascii=False).replace("<", "\\u003c")
-    map_h = 500 if focus_obj.get("lat") is not None else 740
     return f"""<!DOCTYPE html>
 <html><head>
 <meta charset="utf-8"/>
@@ -3136,7 +2959,7 @@ def _mr_live_map_html(sites: list | None = None, focus=None) -> str:
   #status {{ font-size:12px; color:#334155; flex:1 1 180px; line-height:1.35; }}
   #legend {{ padding:4px 10px 6px; font-size:12px; color:#475569; }}
   #legend i {{ display:inline-block; width:10px; height:10px; border-radius:50%; margin:0 4px 0 8px; }}
-  #map {{ width:100%; height:{int(map_h)}px; }}
+  #map {{ width:100%; height:740px; }}
   #pickedBox {{ display:none; padding:6px 10px 8px; background:#fff; border-top:1px solid #e2e8f0; }}
   #pickedLine {{ font-size:13px; color:#0f172a; line-height:1.35; }}
   #pickedLine b {{ margin-right:6px; }}
@@ -3155,7 +2978,7 @@ def _mr_live_map_html(sites: list | None = None, focus=None) -> str:
   <button id="sat" type="button">위성</button>
   <span id="status">아이패드에서 파란 버튼을 누른 뒤 위치 권한을 허용하세요.</span>
 </div>
-<div id="legend"><i style="background:#2563eb"></i>내 위치(아이패드) <i style="background:#ea580c"></i>시장조사 주소 <i style="background:#94a3b8"></i>시장조사 근사 <i style="background:#7c3aed"></i>직거래 <i style="background:#0d9488"></i>충전소 <i style="background:#ca8a04"></i>판매점 <i style="background:#db2777"></i>대납 <i style="background:#facc15"></i>목록 선택 · 점을 누르면 상세</div>
+<div id="legend"><i style="background:#2563eb"></i>내 위치(아이패드) <i style="background:#ea580c"></i>시장조사 주소 <i style="background:#94a3b8"></i>시장조사 근사 <i style="background:#7c3aed"></i>직거래 <i style="background:#0d9488"></i>충전소 <i style="background:#db2777"></i>대납 · 점을 누르면 상세</div>
 <div id="map"></div>
 <div id="pickedBox">
   <div id="pickedLine"></div>
@@ -3182,7 +3005,6 @@ def _mr_live_map_html(sites: list | None = None, focus=None) -> str:
   var last = null;
   var usingSat = false;
   var sites = {sites_js};
-  var FOCUS = {focus_js};
 
   function setStatus(t) {{
     var el = document.getElementById("status");
@@ -3352,8 +3174,8 @@ def _mr_live_map_html(sites: list | None = None, focus=None) -> str:
     var fb = document.getElementById("follow");
     fb.classList.remove("on");
     fb.textContent = "따라가기 OFF";
-    var KIND_TAG = {{direct:"직거래", charger:"충전소", proxy:"대납", shop:"판매점"}};
-    var KIND_COLOR = {{direct:"#7c3aed", charger:"#0d9488", proxy:"#db2777", shop:"#ca8a04"}};
+    var KIND_TAG = {{direct:"직거래", charger:"충전소", proxy:"대납"}};
+    var KIND_COLOR = {{direct:"#7c3aed", charger:"#0d9488", proxy:"#db2777"}};
     var tag = KIND_TAG[p.kind] || "시장조사";
     var role = KIND_COLOR[p.kind] ? "담당자" : "공급사";
     var html = "<b>" + esc(tag) + " · " + esc(p.name) + "</b><br/>주소: " + esc(p.addr) + "<br/>" + role + ": " + esc(p.sup || "-");
@@ -3367,7 +3189,7 @@ def _mr_live_map_html(sites: list | None = None, focus=None) -> str:
     document.getElementById("pickedLine").innerHTML = "<b>" + line + "</b>";
     document.getElementById("pickedBox").style.display = "block";
     var extra = p.extra || {{}};
-    var keys = ["대분류","조사일","지역","산업단지","업종","사용가스","담당자","연락처","비고","출처"];
+    var keys = ["조사일","지역","산업단지","업종","사용가스","담당자","연락처","비고","출처"];
     var lines = [];
     keys.forEach(function (k) {{
       var v = extra[k];
@@ -3375,42 +3197,26 @@ def _mr_live_map_html(sites: list | None = None, focus=None) -> str:
     }});
     document.getElementById("extraBody").innerHTML = lines.join("") || "<div>추가 항목 없음</div>";
   }}
-  var KIND_COLOR = {{direct:"#7c3aed", charger:"#0d9488", proxy:"#db2777", shop:"#ca8a04"}};
-  var focusP = null;
-  var focusMk = null;
   (sites || []).forEach(function (p, i) {{
     p.id = String(i);
     if (p.lat == null || p.lon == null) return;
+    var KIND_COLOR = {{direct:"#7c3aed", charger:"#0d9488", proxy:"#db2777"}};
     var fill = KIND_COLOR[p.kind] || ((p.how === "approx") ? "#94a3b8" : "#ea580c");
-    var isFocus = !!(p.focus || (FOCUS && FOCUS.name && p.name === FOCUS.name));
-    var rad = isFocus ? 13 : (KIND_COLOR[p.kind] ? 8 : 10);
+    var rad = KIND_COLOR[p.kind] ? 8 : 10;
     var m = L.circleMarker([p.lat, p.lon], {{
-      radius: rad, color: isFocus ? "#facc15" : "#ffffff", weight: isFocus ? 3 : 1.5,
-      fillColor: fill, fillOpacity: 0.95,
+      radius: rad, color: "#ffffff", weight: 1.5, fillColor: fill, fillOpacity: 0.95,
       pane: "mrSites", bubblingMouseEvents: true
     }}).addTo(map);
     m.on("click", function () {{ showSite(p, m); }});
-    if (isFocus) {{ focusP = p; focusMk = m; }}
   }});
-  if (FOCUS && FOCUS.lat != null && !focusP) {{
-    var fillF = KIND_COLOR[FOCUS.kind] || "#ea580c";
-    focusP = FOCUS;
-    focusMk = L.circleMarker([FOCUS.lat, FOCUS.lon], {{
-      radius: 13, color: "#facc15", weight: 3, fillColor: fillF, fillOpacity: 0.95,
-      pane: "mrSites", bubblingMouseEvents: true
-    }}).addTo(map);
-    focusMk.on("click", function () {{ showSite(focusP, focusMk); }});
-  }}
-  var CLIENT_KINDS = {{direct:1, charger:1, proxy:1, shop:1}};
+  var CLIENT_KINDS = {{direct:1, charger:1, proxy:1}};
   var withLL = (sites || []).filter(function (p) {{
     return p.lat != null && p.lon != null && !CLIENT_KINDS[p.kind];
   }});
   if (!withLL.length) {{
     withLL = (sites || []).filter(function (p) {{ return p.lat != null && p.lon != null; }});
   }}
-  if (focusP && focusP.lat != null) {{
-    showSite(focusP, focusMk);
-  }} else if (withLL.length) {{
+  if (withLL.length) {{
     var b = L.latLngBounds(withLL.map(function (p) {{ return [p.lat, p.lon]; }}));
     if (b.isValid()) map.fitBounds(b.pad(0.14));
   }}

@@ -371,46 +371,6 @@ class MarketResearchLiveMapTest(unittest.TestCase):
         self.assertIn('with st.expander("📁 엑셀 업로드"', src)
         self.assertIn('with st.expander("✍️ 새 시장조사 입력"', src)
 
-    def test_row_click_helpers_and_focus_html(self):
-        self.assertEqual(self.mr._mr_map_kind_from_category("충전소"), "charger")
-        self.assertEqual(self.mr._mr_map_kind_from_category("판매점"), "shop")
-        self.assertEqual(self.mr._mr_map_kind_from_category("시장조사"), "survey")
-        self.assertEqual(self.mr._mr_dataframe_selected_rows(None), [])
-        self.assertEqual(
-            self.mr._mr_dataframe_selected_rows({"selection": {"rows": [2]}}),
-            [2],
-        )
-        rec = {
-            "대분류": "충전소",
-            "업체명": "대승산업가스",
-            "주소": "경기도 안성시 서운면 안성맞춤대로 114",
-            "지역": "안성",
-            "산업단지": "안성일반산업단지",
-            "공급사": "",
-        }
-        with patch.object(self.mr, "_mr_load_geocode_cache", return_value={}):
-            with patch.object(
-                self.mr, "_mr_kakao_geocode_one", return_value=(37.0, 127.2)
-            ):
-                with patch.object(self.mr, "_mr_load_json_cache", return_value={}):
-                    with patch.object(self.mr, "_mr_save_geocode_cache"):
-                        site = self.mr._mr_map_site_from_record(rec)
-        self.assertEqual(site["name"], "대승산업가스")
-        self.assertEqual(site["kind"], "charger")
-        self.assertTrue(site["focus"])
-        self.assertAlmostEqual(site["lat"], 37.0, places=3)
-        html = self.mr._mr_live_map_html([site], focus=site)
-        self.assertIn("대승산업가스", html)
-        self.assertIn("var FOCUS", html)
-        self.assertIn("#facc15", html)
-        self.assertIn("height:500px", html)
-        src = open(self.mr.__file__, encoding="utf-8").read()
-        self.assertIn('selection_mode="single-row"', src)
-        self.assertIn("_mr_pickable_company_table", src)
-        self.assertIn('key="mr_tbl_main"', src)
-        self.assertIn('지도로 볼 업체', src)
-        self.assertIn("_mr_render_site_map", src)
-
     def test_app_py_tabs_untouched(self):
         import pathlib
 
