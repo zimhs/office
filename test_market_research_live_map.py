@@ -259,11 +259,13 @@ class MarketResearchLiveMapTest(unittest.TestCase):
         self.assertIn("#94a3b8", html)
         self.assertIn("#ea580c", html)
         self.assertIn("#7c3aed", html)
-        self.assertIn('p.kind === "direct"', html)
-        self.assertIn("직거래(카카오맵)", html)
-        self.assertIn("p.kind !== \"direct\"", html)
+        self.assertIn("#0d9488", html)
+        self.assertIn("#db2777", html)
+        self.assertIn("CLIENT_KINDS", html)
+        self.assertIn("충전소", html)
+        self.assertIn("대납", html)
 
-    def test_direct_clients_are_jiknap_only(self):
+    def test_direct_clients_include_charger_and_proxy(self):
         import pandas as pd
 
         ind = pd.DataFrame(
@@ -271,22 +273,29 @@ class MarketResearchLiveMapTest(unittest.TestCase):
                 {"거래처": "경민산업", "분류": "직납처", "영업담당자": "김혁수"},
                 {"거래처": "대승산업가스", "분류": "대납처", "영업담당자": "김혁수"},
                 {"거래처": "가스텍", "분류": "충전소(대납)", "영업담당자": "김명현"},
+                {"거래처": "고려대한가스", "분류": "충전소", "영업담당자": "김명현"},
                 {"거래처": "끝난곳", "분류": "거래종료", "영업담당자": "김혁수"},
             ]
         )
         addr = pd.DataFrame(
             [
                 {"거래처": "경민산업", "주소": "경기도 안성시 대덕면 모산로 243"},
+                {"거래처": "대승산업가스", "주소": "경기도 화성시"},
+                {"거래처": "가스텍", "주소": "인천"},
+                {"거래처": "고려대한가스", "주소": "경기도 안산시"},
             ]
         )
         with patch.object(self.mr, "_mr_read_csv_df", side_effect=[ind, addr]):
             rows = self.mr._mr_direct_client_rows()
-        self.assertEqual([r["name"] for r in rows], ["경민산업"])
-        self.assertEqual(rows[0]["staff"], "김혁수")
-        self.assertIn("안성시", rows[0]["addr"])
+        kinds = {r["name"]: r["kind"] for r in rows}
+        self.assertEqual(kinds["경민산업"], "direct")
+        self.assertEqual(kinds["대승산업가스"], "proxy")
+        self.assertEqual(kinds["가스텍"], "proxy")
+        self.assertEqual(kinds["고려대한가스"], "charger")
+        self.assertNotIn("끝난곳", kinds)
 
     def test_direct_sites_use_cache_not_city_hall(self):
-        rows = [{"name": "경민산업", "addr": "경기도 안성시 대덕면 모산로 243", "staff": "김혁수"}]
+        rows = [{"name": "경민산업", "addr": "경기도 안성시 대덕면 모산로 243", "staff": "김혁수", "kind": "direct", "label": "직납처"}]
         cache = {
             "경민산업||경기도 안성시 대덕면 모산로 243": {
                 "lat": 37.2345,
@@ -319,6 +328,36 @@ class MarketResearchLiveMapTest(unittest.TestCase):
         self.assertIn("경민산업", html)
         self.assertIn("직거래", html)
         self.assertIn("#7c3aed", html)
+
+    def test_html_charger_and_proxy_colors(self):
+        html = self.mr._mr_live_map_html(
+            [
+                {
+                    "lat": 37.32,
+                    "lon": 126.83,
+                    "name": "고려대한가스",
+                    "addr": "안산",
+                    "sup": "김명현",
+                    "kind": "charger",
+                    "how": "cache",
+                    "extra": {},
+                },
+                {
+                    "lat": 37.13,
+                    "lon": 126.88,
+                    "name": "대승산업가스",
+                    "addr": "화성",
+                    "sup": "김혁수",
+                    "kind": "proxy",
+                    "how": "cache",
+                    "extra": {},
+                },
+            ]
+        )
+        self.assertIn("고려대한가스", html)
+        self.assertIn("대승산업가스", html)
+        self.assertIn("#0d9488", html)
+        self.assertIn("#db2777", html)
 
     def test_tab_wires_section_only_in_market_research(self):
         with open(self.mr.__file__, encoding="utf-8") as f:

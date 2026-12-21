@@ -2207,8 +2207,27 @@ MR_MAP_GEOCODE_FILE = os.path.join(MR_CACHE_DIR, "map_geocode.json")
 MR_TAB6_GEOCODE_FILE = os.path.join("uploaded_cache", "kakao_geocode_cache.json")
 MR_INDUSTRY_FILE = os.path.join("uploaded_cache", "industry.csv")
 MR_ADDRESS_FILE = os.path.join("uploaded_cache", "address.csv")
-MR_DIRECT_LABELS = frozenset({"직납처", "직거래", "직거래처"})
-MR_DIRECT_COLOR = "#7c3aed"
+MR_KAKAO_CLIENT_KINDS = {
+    "직납처": "direct",
+    "직거래": "direct",
+    "직거래처": "direct",
+    "충전소": "charger",
+    "대납처": "proxy",
+    "충전소(대납)": "proxy",
+    "충전소대납": "proxy",
+}
+MR_KIND_COLOR = {
+    "direct": "#7c3aed",
+    "charger": "#0d9488",
+    "proxy": "#db2777",
+}
+MR_KIND_TAG = {
+    "direct": "직거래",
+    "charger": "충전소",
+    "proxy": "대납",
+}
+MR_DIRECT_LABELS = frozenset(MR_KAKAO_CLIENT_KINDS)
+MR_DIRECT_COLOR = MR_KIND_COLOR["direct"]
 MR_MAP_GEOCODE_BUDGET = 12
 MR_MAP_SITE_LIMIT = 2500
 # 카카오 좌표가 없어도 단지·지역으로 바로 찍기 (Cloud에서 API가 막히면 지도가 비던 문제)
@@ -2653,7 +2672,7 @@ def _mr_read_csv_df(path: str) -> pd.DataFrame:
 
 
 def _mr_direct_client_rows() -> list[dict]:
-    """카카오맵 탭과 같은 industry.csv 직납처(직거래)."""
+    """카카오맵 탭 industry.csv — 직거래·충전소·대납. 거래종료는 제외."""
     ind = _mr_read_csv_df(MR_INDUSTRY_FILE)
     addr_df = _mr_read_csv_df(MR_ADDRESS_FILE)
     addr_map: dict[str, str] = {}
@@ -2677,7 +2696,8 @@ def _mr_direct_client_rows() -> list[dict]:
     for _, r in ind.iterrows():
         name = _s(r.get(nc)).strip()
         label = _s(r.get(lc)).strip()
-        if not name or label not in MR_DIRECT_LABELS:
+        kind = MR_KAKAO_CLIENT_KINDS.get(label)
+        if not name or not kind:
             continue
         if name in seen:
             continue
@@ -2687,6 +2707,8 @@ def _mr_direct_client_rows() -> list[dict]:
                 "name": name,
                 "addr": addr_map.get(name, ""),
                 "staff": _s(r.get(sc)) if sc else "",
+                "kind": kind,
+                "label": label,
             }
         )
     return out
@@ -2717,8 +2739,15 @@ def _mr_cache_lookup_direct(cache: dict, name: str, addr: str) -> tuple[float | 
 
 
 def _mr_direct_sites_for_map() -> tuple[list[dict], dict]:
-    """직거래 핀. 카카오맵 탭 캐시 좌표만 사용(시청 근사 금지)."""
-    info = {"shown": 0, "skipped": 0, "total": 0}
+    """직거래·충전소·대납 핀. 카카오맵 탭 캐시 좌표만 사용(시청 근사 금지)."""
+    info = {
+        "shown": 0,
+        "skipped": 0,
+        "total": 0,
+        "direct": 0,
+        "charger": 0,
+        "proxy": 0,
+    }
     rows = _mr_direct_client_rows()
     info["total"] = len(rows)
     if not rows:
@@ -2733,6 +2762,9 @@ def _mr_direct_sites_for_map() -> tuple[list[dict], dict]:
             info["skipped"] += 1
             continue
         staff = _s(row.get("staff"))
+        kind = _s(row.get("kind")) or "direct"
+        label = _s(row.get("label")) or MR_KIND_TAG.get(kind, kind)
+        tag = MR_KIND_TAG.get(kind, "거래처")
         points.append(
             {
                 "name": name,
@@ -2741,14 +2773,16 @@ def _mr_direct_sites_for_map() -> tuple[list[dict], dict]:
                 "lat": lat,
                 "lon": lon,
                 "how": "cache",
-                "kind": "direct",
+                "kind": kind,
                 "extra": {
                     "담당자": staff,
-                    "출처": "직거래(카카오맵)",
-                    "분류": "직납처",
+                    "출처": f"{tag}(카카오맵)",
+                    "분류": label,
                 },
             }
         )
+        if kind in info:
+            info[kind] += 1
     info["shown"] = len(points)
     return points, info
 
@@ -2795,7 +2829,7 @@ def _mr_live_map_html(sites: list | None = None) -> str:
   <button id="sat" type="button">위성</button>
   <span id="status">아이패드에서 파란 버튼을 누른 뒤 위치 권한을 허용하세요.</span>
 </div>
-<div id="legend"><i style="background:#2563eb"></i>내 위치(아이패드) <i style="background:#ea580c"></i>시장조사 주소 <i style="background:#94a3b8"></i>시장조사 근사 <i style="background:#7c3aed"></i>직거래(카카오맵) · 점을 누르면 상세</div>
+<div id="legend"><i style="background:#2563eb"></i>내 위치(아이패드) <i style="background:#ea580c"></i>시장조사 주소 <i style="background:#94a3b8"></i>시장조사 근사 <i style="background:#7c3aed"></i>직거래 <i style="background:#0d9488"></i>충전소 <i style="background:#db2777"></i>대납 · 점을 누르면 상세</div>
 <div id="map"></div>
 <div id="pickedBox">
   <div id="pickedLine"></div>
@@ -2991,8 +3025,10 @@ def _mr_live_map_html(sites: list | None = None) -> str:
     var fb = document.getElementById("follow");
     fb.classList.remove("on");
     fb.textContent = "따라가기 OFF";
-    var tag = (p.kind === "direct") ? "직거래" : "시장조사";
-    var role = (p.kind === "direct") ? "담당자" : "공급사";
+    var KIND_TAG = {{direct:"직거래", charger:"충전소", proxy:"대납"}};
+    var KIND_COLOR = {{direct:"#7c3aed", charger:"#0d9488", proxy:"#db2777"}};
+    var tag = KIND_TAG[p.kind] || "시장조사";
+    var role = KIND_COLOR[p.kind] ? "담당자" : "공급사";
     var html = "<b>" + esc(tag) + " · " + esc(p.name) + "</b><br/>주소: " + esc(p.addr) + "<br/>" + role + ": " + esc(p.sup || "-");
     if (mk) {{ mk.bindPopup(html).openPopup(); }}
     if (p.lat != null && p.lon != null) {{
@@ -3015,18 +3051,18 @@ def _mr_live_map_html(sites: list | None = None) -> str:
   (sites || []).forEach(function (p, i) {{
     p.id = String(i);
     if (p.lat == null || p.lon == null) return;
-    var fill = "#ea580c";
-    if (p.kind === "direct") fill = "#7c3aed";
-    else if (p.how === "approx") fill = "#94a3b8";
-    var rad = (p.kind === "direct") ? 8 : 10;
+    var KIND_COLOR = {{direct:"#7c3aed", charger:"#0d9488", proxy:"#db2777"}};
+    var fill = KIND_COLOR[p.kind] || ((p.how === "approx") ? "#94a3b8" : "#ea580c");
+    var rad = KIND_COLOR[p.kind] ? 8 : 10;
     var m = L.circleMarker([p.lat, p.lon], {{
       radius: rad, color: "#ffffff", weight: 1.5, fillColor: fill, fillOpacity: 0.95,
       pane: "mrSites", bubblingMouseEvents: true
     }}).addTo(map);
     m.on("click", function () {{ showSite(p, m); }});
   }});
+  var CLIENT_KINDS = {{direct:1, charger:1, proxy:1}};
   var withLL = (sites || []).filter(function (p) {{
-    return p.lat != null && p.lon != null && p.kind !== "direct";
+    return p.lat != null && p.lon != null && !CLIENT_KINDS[p.kind];
   }});
   if (!withLL.length) {{
     withLL = (sites || []).filter(function (p) {{ return p.lat != null && p.lon != null; }});
@@ -3055,31 +3091,36 @@ def _mr_render_live_map_section() -> None:
         st.caption(
             "위치는 **이 화면을 연 아이패드(또는 휴대폰) GPS**입니다. "
             "**화성공장 DB는 제외**합니다. "
-            "주황·회색은 시장조사, **보라색은 카카오맵 탭 직거래(직납처)** 입니다. "
+            "주황·회색은 시장조사, "
+            "**보라=직거래 · 청록=충전소 · 분홍=대납**(카카오맵 탭)입니다. "
             "점을 누르면 지도에 **업체명·주소**가 뜨고, "
             "나머지 항목은 아래 **…** 에만 나옵니다."
         )
         sites: list[dict] = []
         try:
-            with st.spinner("시장조사·직거래 위치 표시 중…"):
+            with st.spinner("시장조사·거래처 위치 표시 중…"):
                 df, _, _, _ = _mr_load_tab_bundle()
                 raw_sites, skipped_empty = _mr_survey_sites_for_map(df)
                 sites, geo_info = _mr_geocode_survey_sites(raw_sites)
                 direct_sites, direct_info = _mr_direct_sites_for_map()
                 sites = list(sites) + list(direct_sites)
-            survey_n = sum(1 for s in sites if s.get("kind") != "direct")
+            client_kinds = {"direct", "charger", "proxy"}
+            survey_n = sum(1 for s in sites if s.get("kind") not in client_kinds)
             exact_n = sum(
                 1
                 for s in sites
-                if s.get("kind") != "direct" and s.get("how") in ("cache", "kakao")
+                if s.get("kind") not in client_kinds and s.get("how") in ("cache", "kakao")
             )
             st.caption(
-                f"시장조사 {survey_n:,}곳 · 직거래 {direct_info.get('shown', 0):,}곳 "
+                f"시장조사 {survey_n:,}곳 · "
+                f"직거래 {direct_info.get('direct', 0):,} · "
+                f"충전소 {direct_info.get('charger', 0):,} · "
+                f"대납 {direct_info.get('proxy', 0):,} "
                 f"(좌표없음 {direct_info.get('skipped', 0):,}) · "
                 f"화성공장 DB 제외 · 주소없음 {skipped_empty:,} · "
                 f"카카오주소 {exact_n:,} · "
                 f"근사위치 {geo_info.get('approx', 0):,} "
-                f"(주황=시장조사 주소, 회색=근사, 보라=직거래)"
+                f"(주황=시장조사, 회색=근사, 보라=직거래, 청록=충전소, 분홍=대납)"
             )
         except Exception as e:
             st.warning(f"시장조사 위치를 불러오지 못했습니다: {e}")
