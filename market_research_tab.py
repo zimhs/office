@@ -733,6 +733,86 @@ def _hp_gas_split_addr(addr: str) -> tuple[str, str]:
     return sido, sigungu
 
 
+def _hp_tm5174_to_wgs84(x, y) -> tuple[float | None, float | None]:
+    """행정 좌표(Bessel 중부원점, EPSG:5174)를 위도·경도로 바꾼다."""
+    try:
+        east = float(x)
+        north = float(y)
+    except (TypeError, ValueError):
+        return None, None
+    if not (math.isfinite(east) and math.isfinite(north)):
+        return None, None
+    if east < 1000 or north < 1000:
+        return None, None
+    a = 6377397.155
+    f = 1 / 299.1528128
+    b = a * (1 - f)
+    e2 = (a * a - b * b) / (a * a)
+    ep2 = e2 / (1 - e2)
+    lat0 = math.radians(38)
+    lon0 = math.radians(127.0028902777778)
+
+    def meridional(phi: float) -> float:
+        return a * (
+            (1 - e2 / 4 - 3 * e2 * e2 / 64 - 5 * e2 ** 3 / 256) * phi
+            - (3 * e2 / 8 + 3 * e2 * e2 / 32 + 45 * e2 ** 3 / 1024) * math.sin(2 * phi)
+            + (15 * e2 * e2 / 256 + 45 * e2 ** 3 / 1024) * math.sin(4 * phi)
+            - (35 * e2 ** 3 / 3072) * math.sin(6 * phi)
+        )
+
+    arc = meridional(lat0) + (north - 500000.0)
+    mu = arc / (a * (1 - e2 / 4 - 3 * e2 * e2 / 64 - 5 * e2 ** 3 / 256))
+    e1 = (1 - math.sqrt(1 - e2)) / (1 + math.sqrt(1 - e2))
+    phi1 = (
+        mu
+        + (3 * e1 / 2 - 27 * e1 ** 3 / 32) * math.sin(2 * mu)
+        + (21 * e1 * e1 / 16 - 55 * e1 ** 4 / 32) * math.sin(4 * mu)
+        + (151 * e1 ** 3 / 96) * math.sin(6 * mu)
+        + (1097 * e1 ** 4 / 512) * math.sin(8 * mu)
+    )
+    n1 = a / math.sqrt(1 - e2 * math.sin(phi1) ** 2)
+    t1 = math.tan(phi1) ** 2
+    c1 = ep2 * math.cos(phi1) ** 2
+    r1 = a * (1 - e2) / (1 - e2 * math.sin(phi1) ** 2) ** 1.5
+    d = (east - 200000.0) / n1
+    lat = phi1 - (n1 * math.tan(phi1) / r1) * (
+        d * d / 2
+        - (5 + 3 * t1 + 10 * c1 - 4 * c1 * c1 - 9 * ep2) * d ** 4 / 24
+        + (61 + 90 * t1 + 298 * c1 + 45 * t1 * t1 - 252 * ep2 - 3 * c1 * c1) * d ** 6 / 720
+    )
+    lon = lon0 + (
+        d
+        - (1 + 2 * t1 + c1) * d ** 3 / 6
+        + (5 - 2 * c1 + 28 * t1 - 3 * c1 * c1 + 8 * ep2 + 24 * t1 * t1) * d ** 5 / 120
+    ) / math.cos(phi1)
+    dx, dy, dz = -145.907, 505.034, 685.756
+    rx, ry, rz = [v * math.pi / 180 / 3600 for v in (-1.162, 2.347, 1.592)]
+    scale = 1 + 6.342e-6
+    sl, cl = math.sin(lat), math.cos(lat)
+    n0 = a / math.sqrt(1 - e2 * sl * sl)
+    ex = n0 * cl * math.cos(lon)
+    ey = n0 * cl * math.sin(lon)
+    ez = n0 * (1 - e2) * sl
+    x2 = dx + scale * (ex - rz * ey + ry * ez)
+    y2 = dy + scale * (rz * ex + ey - rx * ez)
+    z2 = dz + scale * (-ry * ex + rx * ey + ez)
+    a2 = 6378137.0
+    f2 = 1 / 298.257223563
+    e22 = f2 * (2 - f2)
+    p = math.hypot(x2, y2)
+    lon2 = math.atan2(y2, x2)
+    lat2 = math.atan2(z2, p * (1 - e22))
+    h = 0.0
+    for _ in range(6):
+        n2 = a2 / math.sqrt(1 - e22 * math.sin(lat2) ** 2)
+        h = p / math.cos(lat2) - n2
+        lat2 = math.atan2(z2, p * (1 - e22 * n2 / (n2 + h)))
+    lat_d, lon_d = math.degrees(lat2), math.degrees(lon2)
+    if not (33.0 <= lat_d <= 39.6 and 124.0 <= lon_d <= 132.2):
+        return None, None
+    return lat_d, lon_d
+
+
 def _hp_gas_directory_from_source(raw: bytes) -> pd.DataFrame:
     """전국 고압가스업 CSV에서 영업중 산업용 충전소·판매점만 남긴다."""
     if not raw or raw.lstrip()[:1] == b"<":
@@ -759,6 +839,8 @@ def _hp_gas_directory_from_source(raw: bytes) -> pd.DataFrame:
     road_c = col("도로명주소")
     lot_c = col("지번주소")
     date_c = col("인허가일자")
+    x_c = col("좌표정보(X)", "위도")
+    y_c = col("좌표정보(Y)", "경도")
     if not name_c or not status_c:
         raise ValueError("고압가스업 원본 열이 바뀌었습니다.")
     rows = []
@@ -785,6 +867,14 @@ def _hp_gas_directory_from_source(raw: bytes) -> pd.DataFrame:
             continue
         seen.add(key)
         sido, sigungu = _hp_gas_split_addr(road or lot)
+        lat, lon = (None, None)
+        if x_c and y_c and x_c != "위도":
+            lat, lon = _hp_tm5174_to_wgs84(r.get(x_c), r.get(y_c))
+        elif x_c == "위도" and y_c == "경도":
+            try:
+                lat, lon = float(r.get(x_c)), float(r.get(y_c))
+            except (TypeError, ValueError):
+                lat, lon = None, None
         rows.append(
             {
                 "대분류": kind,
@@ -797,6 +887,8 @@ def _hp_gas_directory_from_source(raw: bytes) -> pd.DataFrame:
                 "제조구분": make,
                 "영업상태": "영업중",
                 "인허가일자": _s(r.get(date_c)) if date_c else "",
+                "위도": "" if lat is None else round(float(lat), 6),
+                "경도": "" if lon is None else round(float(lon), 6),
             }
         )
     out = pd.DataFrame(rows)
@@ -3159,6 +3251,59 @@ def _mr_direct_sites_for_map() -> tuple[list[dict], dict]:
     return points, info
 
 
+def _mr_hp_gas_sites_for_map() -> tuple[list[dict], dict]:
+    """인허가 충전소·판매점. 좌표가 있는 곳만 지도에 올린다."""
+    info = {"hp_charger": 0, "hp_sale": 0, "skipped": 0}
+    if not os.path.isfile(MR_HP_GAS_FILE):
+        return [], info
+    try:
+        df = pd.read_csv(MR_HP_GAS_FILE, encoding="utf-8-sig")
+    except Exception:
+        try:
+            df = pd.read_csv(MR_HP_GAS_FILE, encoding="utf-8")
+        except Exception:
+            return [], info
+    if df is None or df.empty or "위도" not in df.columns or "경도" not in df.columns:
+        return [], info
+    points: list[dict] = []
+    for _, r in df.iterrows():
+        label = _s(r.get("대분류"))
+        kind = "hp_charger" if label == "충전소" else "hp_sale" if label == "판매점" else ""
+        name = _s(r.get("사업장명"))
+        if not kind or len(name) < 2:
+            continue
+        try:
+            lat = float(r.get("위도"))
+            lon = float(r.get("경도"))
+        except (TypeError, ValueError):
+            info["skipped"] += 1
+            continue
+        if not (math.isfinite(lat) and math.isfinite(lon)):
+            info["skipped"] += 1
+            continue
+        if not (33.0 <= lat <= 39.6 and 124.0 <= lon <= 132.2):
+            info["skipped"] += 1
+            continue
+        points.append(
+            {
+                "name": name,
+                "addr": _s(r.get("도로명주소")) or _s(r.get("지번주소")),
+                "sup": "",
+                "lat": lat,
+                "lon": lon,
+                "how": "license",
+                "kind": kind,
+                "extra": {
+                    "출처": "고압가스인허가",
+                    "업종": _s(r.get("업태")),
+                    "비고": _s(r.get("영업상태")),
+                },
+            }
+        )
+        info[kind] += 1
+    return points, info
+
+
 def _mr_live_map_html(sites: list | None = None) -> str:
     """아이패드 GPS + 시장조사 업체 마커(화성공장 DB 제외)."""
     sites_js = json.dumps(sites or [], ensure_ascii=False).replace("<", "\\u003c")
@@ -3180,6 +3325,22 @@ def _mr_live_map_html(sites: list | None = None) -> str:
   #follow, #base, #sat {{ background:#e2e8f0; color:#0f172a; }}
   #follow.on, #base.on, #sat.on {{ background:#1e293b; color:#fff; }}
   #status {{ font-size:12px; color:#334155; flex:1 1 180px; line-height:1.35; }}
+  #findWrap {{ position:relative; flex:1 1 200px; min-width:160px; }}
+  #find {{
+    width:100%; box-sizing:border-box; min-height:44px; border-radius:10px;
+    border:1px solid #cbd5e1; padding:8px 10px; font-size:14px;
+  }}
+  #findList {{
+    display:none; position:absolute; z-index:1200; left:0; right:0; top:46px;
+    max-height:240px; overflow-y:auto; background:#fff;
+    border:1px solid #e2e8f0; border-radius:10px; box-shadow:0 8px 20px rgba(15,23,42,.12);
+  }}
+  #findList button {{
+    display:block; width:100%; text-align:left; background:#fff; border:0;
+    border-bottom:1px solid #f1f5f9; padding:10px 12px; font-size:14px; font-weight:600;
+    min-height:40px; cursor:pointer;
+  }}
+  #findList button:active {{ background:#eff6ff; }}
   #legend {{ padding:4px 10px 6px; font-size:12px; color:#475569; }}
   #legend i {{ display:inline-block; width:10px; height:10px; border-radius:50%; margin:0 4px 0 8px; }}
   #map {{ width:100%; height:740px; }}
@@ -3199,9 +3360,13 @@ def _mr_live_map_html(sites: list | None = None) -> str:
   <button id="follow" class="on" type="button">따라가기 ON</button>
   <button id="base" class="on" type="button">일반</button>
   <button id="sat" type="button">위성</button>
+  <div id="findWrap">
+    <input id="find" type="search" placeholder="업체명 통합검색" autocomplete="off"/>
+    <div id="findList"></div>
+  </div>
   <span id="status">아이패드에서 파란 버튼을 누른 뒤 위치 권한을 허용하세요.</span>
 </div>
-<div id="legend"><i style="background:#2563eb"></i>내 위치(아이패드) <i style="background:#ea580c"></i>시장조사 주소 <i style="background:#94a3b8"></i>시장조사 근사 <i style="background:#7c3aed"></i>직거래 <i style="background:#0d9488"></i>충전소 <i style="background:#db2777"></i>대납 · 점을 누르면 상세</div>
+<div id="legend"><i style="background:#2563eb"></i>내 위치(아이패드) <i style="background:#ea580c"></i>시장조사 주소 <i style="background:#94a3b8"></i>시장조사 근사 <i style="background:#7c3aed"></i>직거래 <i style="background:#0d9488"></i>충전소 <i style="background:#db2777"></i>대납 <i style="background:#b45309"></i>인허가 충전소 <i style="background:#15803d"></i>판매점 · 점을 누르면 상세</div>
 <div id="map"></div>
 <div id="pickedBox">
   <div id="pickedLine"></div>
@@ -3410,8 +3575,8 @@ def _mr_live_map_html(sites: list | None = None) -> str:
     var fb = document.getElementById("follow");
     fb.classList.remove("on");
     fb.textContent = "따라가기 OFF";
-    var KIND_TAG = {{direct:"직거래", charger:"충전소", proxy:"대납"}};
-    var KIND_COLOR = {{direct:"#7c3aed", charger:"#0d9488", proxy:"#db2777"}};
+    var KIND_TAG = {{direct:"직거래", charger:"충전소", proxy:"대납", hp_charger:"인허가 충전소", hp_sale:"판매점"}};
+    var KIND_COLOR = {{direct:"#7c3aed", charger:"#0d9488", proxy:"#db2777", hp_charger:"#b45309", hp_sale:"#15803d"}};
     var tag = KIND_TAG[p.kind] || "시장조사";
     var role = KIND_COLOR[p.kind] ? "담당자" : "공급사";
     var html = "<b>" + esc(tag) + " · " + esc(p.name) + "</b><br/>주소: " + esc(p.addr) + "<br/>" + role + ": " + esc(p.sup || "-");
@@ -3436,16 +3601,45 @@ def _mr_live_map_html(sites: list | None = None) -> str:
   (sites || []).forEach(function (p, i) {{
     p.id = String(i);
     if (p.lat == null || p.lon == null) return;
-    var KIND_COLOR = {{direct:"#7c3aed", charger:"#0d9488", proxy:"#db2777"}};
+    var KIND_COLOR = {{direct:"#7c3aed", charger:"#0d9488", proxy:"#db2777", hp_charger:"#b45309", hp_sale:"#15803d"}};
     var fill = KIND_COLOR[p.kind] || ((p.how === "approx") ? "#94a3b8" : "#ea580c");
-    var rad = KIND_COLOR[p.kind] ? 8 : 10;
+    var rad = (p.kind === "hp_charger" || p.kind === "hp_sale") ? 6 : (KIND_COLOR[p.kind] ? 8 : 10);
     var m = L.circleMarker([p.lat, p.lon], {{
       radius: rad, color: "#ffffff", weight: 1.5, fillColor: fill, fillOpacity: 0.95,
       pane: "mrSites", bubblingMouseEvents: true
     }}).addTo(map);
+    p._marker = m;
     m.on("click", function () {{ showSite(p, m); }});
   }});
-  var CLIENT_KINDS = {{direct:1, charger:1, proxy:1}};
+  var findBox = document.getElementById("find");
+  var findList = document.getElementById("findList");
+  function renderFind() {{
+    var q = String(findBox.value || "").trim().toLowerCase();
+    findList.innerHTML = "";
+    if (!q) {{
+      findList.style.display = "none";
+      return;
+    }}
+    var hits = (sites || []).filter(function (p) {{
+      return p.lat != null && String(p.name || "").toLowerCase().indexOf(q) !== -1;
+    }});
+    if (!hits.length) {{
+      findList.style.display = "none";
+      return;
+    }}
+    hits.forEach(function (p) {{
+      var btn = document.createElement("button");
+      btn.type = "button";
+      btn.textContent = p.name;
+      btn.addEventListener("click", function () {{
+        showSite(p, p._marker || null);
+      }});
+      findList.appendChild(btn);
+    }});
+    findList.style.display = "block";
+  }}
+  findBox.addEventListener("input", renderFind);
+  var CLIENT_KINDS = {{direct:1, charger:1, proxy:1, hp_charger:1, hp_sale:1}};
   var withLL = (sites || []).filter(function (p) {{
     return p.lat != null && p.lon != null && !CLIENT_KINDS[p.kind];
   }});
@@ -3477,9 +3671,10 @@ def _mr_render_live_map_section() -> None:
             "위치는 **이 화면을 연 아이패드(또는 휴대폰) GPS**입니다. "
             "**화성공장 DB는 제외**합니다. "
             "주황·회색은 시장조사, "
-            "**보라=직거래 · 청록=충전소 · 분홍=대납**(카카오맵 탭)입니다. "
-            "점을 누르면 지도에 **업체명·주소**가 뜨고, "
-            "나머지 항목은 아래 **…** 에만 나옵니다."
+            "**보라=직거래 · 청록=충전소 · 분홍=대납**(카카오맵 탭), "
+            "**황갈=인허가 충전소 · 초록=판매점**입니다. "
+            "옆 **업체명 통합검색**에 단어를 넣으면 그 글자가 들어간 업체명이 스크롤로 나오고, "
+            "누르면 그 위치로 이동합니다."
         )
         sites: list[dict] = []
         try:
@@ -3488,7 +3683,8 @@ def _mr_render_live_map_section() -> None:
                 raw_sites, skipped_empty = _mr_survey_sites_for_map(df)
                 sites, geo_info = _mr_geocode_survey_sites(raw_sites)
                 direct_sites, direct_info = _mr_direct_sites_for_map()
-                sites = list(sites) + list(direct_sites)
+                hp_sites, hp_info = _mr_hp_gas_sites_for_map()
+                sites = list(sites) + list(direct_sites) + list(hp_sites)
             client_kinds = {"direct", "charger", "proxy"}
             survey_n = sum(1 for s in sites if s.get("kind") not in client_kinds)
             exact_n = sum(
@@ -3502,11 +3698,17 @@ def _mr_render_live_map_section() -> None:
                 f"충전소 {direct_info.get('charger', 0):,} · "
                 f"대납 {direct_info.get('proxy', 0):,} "
                 f"(좌표없음 {direct_info.get('skipped', 0):,}) · "
+                f"인허가 충전소 {hp_info.get('hp_charger', 0):,} · "
+                f"판매점 {hp_info.get('hp_sale', 0):,} "
+                f"(좌표없음 {hp_info.get('skipped', 0):,}) · "
                 f"화성공장 DB 제외 · 주소없음 {skipped_empty:,} · "
                 f"카카오주소 {exact_n:,} · "
                 f"근사위치 {geo_info.get('approx', 0):,} "
-                f"(주황=시장조사, 회색=근사, 보라=직거래, 청록=충전소, 분홍=대납)"
+                f"(주황=시장조사, 회색=근사, 보라=직거래, 청록=충전소, 분홍=대납, "
+                f"황갈=인허가 충전소, 초록=판매점)"
             )
+            if not hp_info.get("hp_charger") and not hp_info.get("hp_sale"):
+                st.caption("인허가 충전소·판매점은 **충전소·판매점 지금 갱신**을 누르면 지도에 올라갑니다.")
         except Exception as e:
             st.warning(f"시장조사 위치를 불러오지 못했습니다: {e}")
         try:
