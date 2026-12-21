@@ -2690,6 +2690,9 @@ def _mr_live_map_html(sites: list | None = None) -> str:
   var VWORLD_SAT = {json.dumps(MR_VWORLD_SAT)};
   var VWORLD_HYBRID = {json.dumps(MR_VWORLD_HYBRID)};
   var map = L.map("map", {{ zoomControl: true }}).setView([DEFAULT_LAT, DEFAULT_LON], 12);
+  map.createPane("mrSites");
+  map.getPane("mrSites").style.zIndex = 650;
+  map.getPane("mrSites").style.pointerEvents = "auto";
   var baseLayer = L.tileLayer(VWORLD_BASE, {{ maxZoom: 19, attribution: "VWorld" }}).addTo(map);
   var satLayer = L.tileLayer(VWORLD_SAT, {{ maxZoom: 19, attribution: "VWorld" }});
   var hybLayer = L.tileLayer(VWORLD_HYBRID, {{ maxZoom: 19, attribution: "VWorld" }});
@@ -2719,11 +2722,12 @@ def _mr_live_map_html(sites: list | None = None) -> str:
     if (!marker) {{
       marker = L.circleMarker(ll, {{
         radius: 9, color: "#ffffff", weight: 2,
-        fillColor: "#2563eb", fillOpacity: 1
+        fillColor: "#2563eb", fillOpacity: 1,
+        interactive: false, bubblingMouseEvents: false
       }}).addTo(map);
-      marker.bindPopup("내 위치 (아이패드)");
       accCircle = L.circle(ll, {{
-        radius: acc || 30, color: "#2563eb", weight: 1, fillOpacity: 0.12
+        radius: acc || 30, color: "#2563eb", weight: 1, fillOpacity: 0.12,
+        interactive: false, bubblingMouseEvents: false
       }}).addTo(map);
     }} else {{
       marker.setLatLng(ll);
@@ -2892,7 +2896,8 @@ def _mr_live_map_html(sites: list | None = None) -> str:
     if (p.lat == null || p.lon == null) return;
     var fill = (p.how === "approx") ? "#94a3b8" : "#ea580c";
     var m = L.circleMarker([p.lat, p.lon], {{
-      radius: 7, color: "#ffffff", weight: 1.5, fillColor: fill, fillOpacity: 0.95
+      radius: 10, color: "#ffffff", weight: 1.5, fillColor: fill, fillOpacity: 0.95,
+      pane: "mrSites", bubblingMouseEvents: true
     }}).addTo(map);
     m.on("click", function () {{ showSite(p, m); }});
   }});
