@@ -2205,8 +2205,55 @@ MR_VWORLD_HYBRID = "https://xdworld.vworld.kr/2d/Hybrid/service/{z}/{x}/{y}.png"
 MR_KAKAO_REST_KEY = "21a8c4d7312051598c2e05dba0b9c0c7"
 MR_MAP_GEOCODE_FILE = os.path.join(MR_CACHE_DIR, "map_geocode.json")
 MR_TAB6_GEOCODE_FILE = os.path.join("uploaded_cache", "kakao_geocode_cache.json")
-MR_MAP_GEOCODE_BUDGET = 25
+MR_MAP_GEOCODE_BUDGET = 0
 MR_MAP_SITE_LIMIT = 400
+# 카카오 좌표가 없어도 단지·지역으로 바로 찍기 (Cloud에서 API가 막히면 지도가 비던 문제)
+MR_AREA_COORDS: dict[str, tuple[float, float]] = {
+    "화성동탄도시첨단산업단지": (37.204, 127.083),
+    "화성동탄일반산업단지": (37.199, 127.070),
+    "화성발안일반산업단지": (37.132, 126.876),
+    "화성바이오밸리일반산업단지": (37.168, 126.821),
+    "화성전곡해양일반산업단지": (37.188, 126.646),
+    "화성마도일반산업단지": (37.191, 126.746),
+    "화성송산테크노파크일반산업단지": (37.220, 126.735),
+    "송산그린시티 국가산업단지": (37.225, 126.720),
+    "화성정남일반산업단지": (37.148, 126.968),
+    "화성향남제약일반산업단지": (37.130, 126.905),
+    "화성향남지방산업단지": (37.133, 126.920),
+    "화성주곡일반산업단지": (37.090, 126.850),
+    "화성화남일반산업단지": (37.050, 126.830),
+    "장안제2첨단일반산업단지": (37.078, 126.880),
+    "장안제1첨단일반산업단지": (37.085, 126.870),
+    "반월국가산업단지": (37.319, 126.810),
+    "시화국가산업단지": (37.342, 126.730),
+    "남동국가산업단지": (37.389, 126.700),
+    "포승국가산업단지": (36.960, 126.850),
+    "아산국가산업단지": (36.950, 127.050),
+    "평택일반산업단지": (37.020, 127.090),
+    "안성일반산업단지": (37.010, 127.280),
+    "용인테크노밸리일반산업단지": (37.240, 127.100),
+    "동탄": (37.200, 127.072),
+    "발안": (37.132, 126.876),
+    "향남": (37.132, 126.918),
+    "팔탄": (37.132, 126.876),
+    "마도": (37.191, 126.746),
+    "송산": (37.220, 126.735),
+    "정남": (37.148, 126.968),
+    "우정": (37.090, 126.700),
+    "장안": (37.080, 126.875),
+    "화성": (37.1995, 126.8310),
+    "평택": (36.992, 127.113),
+    "안성": (37.008, 127.279),
+    "오산": (37.150, 127.077),
+    "용인": (37.241, 127.177),
+    "수원": (37.263, 127.028),
+    "안산": (37.321, 126.830),
+    "시흥": (37.380, 126.803),
+    "인천": (37.456, 126.705),
+    "서울": (37.5665, 126.9780),
+    "아산": (36.790, 127.002),
+    "천안": (36.815, 127.114),
+}
 MR_MAP_EXTRA_KEYS = (
     "조사일",
     "지역",
@@ -2227,14 +2274,9 @@ def _mr_survey_sites_for_map(
     if df is None or getattr(df, "empty", True):
         return [], 0
     view = df
-    if "_factory_only" in view.columns:
-        fac = view["_factory_only"].fillna(False)
-        if fac.dtype != bool:
-            fac = fac.astype(str).str.lower().isin(("true", "1", "yes"))
+    fac = _mr_factory_row_mask(view)
+    if fac is not None:
         view = view[~fac]
-    if "출처" in view.columns:
-        src = view["출처"].fillna("").astype(str).str.strip()
-        view = view[src != "화성공장등록"]
     out: list[dict] = []
     skipped_empty = 0
     for _, r in view.iterrows():
@@ -2244,7 +2286,9 @@ def _mr_survey_sites_for_map(
             continue
         if not addr:
             skipped_empty += 1
-            continue
+            addr = _s(r.get("지역")) or _s(r.get("산업단지"))
+            if not addr:
+                continue
         extra = {k: _s(r.get(k)) for k in MR_MAP_EXTRA_KEYS}
         out.append(
             {
@@ -2259,22 +2303,93 @@ def _mr_survey_sites_for_map(
     return out, skipped_empty
 
 
+def _mr_factory_row_mask(df: pd.DataFrame) -> pd.Series | None:
+    """화성공장등록만 True. dtype이 bool이 아니어도 동작."""
+    if df is None or getattr(df, "empty", True):
+        return None
+    fac = pd.Series(False, index=df.index)
+    if "_factory_only" in df.columns:
+        fac = df["_factory_only"].map(
+            lambda x: x is True
+            or x == 1
+            or str(x).strip().lower() in ("true", "1", "yes")
+        )
+        fac = fac.fillna(False).astype(bool)
+    if "출처" in df.columns:
+        src = df["출처"].fillna("").astype(str).str.strip() == "화성공장등록"
+        fac = fac | src.fillna(False)
+    return fac
+
+
+def _mr_approx_coords(addr: str, region: str = "", complex_name: str = "") -> tuple[float, float]:
+    """카카오 없이 단지·지역·주소 키워드로 대략 좌표."""
+    for key in (complex_name, region):
+        k = _s(key)
+        if k and k in MR_AREA_COORDS:
+            return MR_AREA_COORDS[k]
+    blob = f"{addr} {region} {complex_name}"
+    for token, xy in sorted(MR_AREA_COORDS.items(), key=lambda kv: -len(kv[0])):
+        if token and token in blob:
+            return xy
+    try:
+        inferred = infer_region(addr, region)
+        if inferred in MR_AREA_COORDS:
+            return MR_AREA_COORDS[inferred]
+    except Exception:
+        pass
+    return MR_LIVE_MAP_DEFAULT_LAT, MR_LIVE_MAP_DEFAULT_LON
+
+
 def _mr_geocode_cache_key(name: str, addr: str) -> str:
     return f"{_s(name)}||{_s(addr)}"
 
 
+def _mr_load_json_cache(path: str) -> dict:
+    try:
+        if not os.path.exists(path):
+            return {}
+        raw = json.loads(Path(path).read_text(encoding="utf-8"))
+        return raw if isinstance(raw, dict) else {}
+    except Exception:
+        return {}
+
+
 def _mr_load_geocode_cache() -> dict:
-    cache: dict = {}
-    for path in (MR_TAB6_GEOCODE_FILE, MR_MAP_GEOCODE_FILE):
-        try:
-            if not os.path.exists(path):
-                continue
-            raw = json.loads(Path(path).read_text(encoding="utf-8"))
-            if isinstance(raw, dict):
-                cache.update(raw)
-        except Exception:
-            continue
+    """우리 캐시 + 카카오맵 탭 캐시(조회만)."""
+    cache = {}
+    cache.update(_mr_load_json_cache(MR_TAB6_GEOCODE_FILE))
+    cache.update(_mr_load_json_cache(MR_MAP_GEOCODE_FILE))
     return cache
+
+
+def _mr_hit_latlon(hit) -> tuple[float | None, float | None]:
+    if not isinstance(hit, dict):
+        return None, None
+    try:
+        lat, lon = float(hit["lat"]), float(hit["lon"])
+    except (TypeError, ValueError, KeyError):
+        return None, None
+    if not (math.isfinite(lat) and math.isfinite(lon)):
+        return None, None
+    return lat, lon
+
+
+def _mr_cache_lookup_latlon(cache: dict, name: str, addr: str) -> tuple[float | None, float | None]:
+    if not cache:
+        return None, None
+    lat, lon = _mr_hit_latlon(cache.get(_mr_geocode_cache_key(name, addr)))
+    if lat is not None:
+        return lat, lon
+    addr_n = re.sub(r"\s+", "", _s(addr))
+    if len(addr_n) < 8:
+        return None, None
+    for k, v in cache.items():
+        tail = k.split("||")[-1] if isinstance(k, str) else ""
+        if re.sub(r"\s+", "", tail) == addr_n:
+            lat, lon = _mr_hit_latlon(v)
+            if lat is not None:
+                return lat, lon
+    return None, None
 
 
 def _mr_save_geocode_cache(cache: dict) -> None:
@@ -2350,35 +2465,39 @@ def _mr_spread_duplicate_coords(points: list[dict]) -> list[dict]:
 
 
 def _mr_geocode_survey_sites(rows: list[dict], *, budget: int = MR_MAP_GEOCODE_BUDGET) -> tuple[list[dict], dict]:
-    """캐시 우선 지오코딩. 화성공장 DB 행은 호출 전에 이미 걸러진 상태."""
-    info = {"cache_hits": 0, "api_hits": 0, "no_coord": 0, "budget_left": 0}
+    """캐시 → (선택) 카카오 → 단지/지역 근사. 좌표가 없어도 목록에는 남긴다."""
+    info = {"cache_hits": 0, "api_hits": 0, "approx": 0, "no_coord": 0, "budget_left": 0}
     if not rows:
         return [], info
     cache = _mr_load_geocode_cache()
+    ours = _mr_load_json_cache(MR_MAP_GEOCODE_FILE)
     dirty = False
     left = int(budget)
     points: list[dict] = []
     for row in rows:
         name = _s(row.get("name"))
         addr = _s(row.get("addr"))
-        key = _mr_geocode_cache_key(name, addr)
-        lat = lon = None
-        hit = cache.get(key)
-        if isinstance(hit, dict) and hit.get("lat") is not None and hit.get("lon") is not None:
-            try:
-                lat, lon = float(hit["lat"]), float(hit["lon"])
-                info["cache_hits"] += 1
-            except (TypeError, ValueError):
-                lat = lon = None
+        extra = row.get("extra") or {}
+        lat, lon = _mr_cache_lookup_latlon(cache, name, addr)
+        if lat is not None:
+            info["cache_hits"] += 1
         if lat is None and left > 0:
             lat, lon = _mr_kakao_geocode_one(name, addr)
             left -= 1
             info["api_hits"] += 1
-            cache[key] = {"lat": lat, "lon": lon}
-            dirty = True
-        if lat is None or lon is None:
-            info["no_coord"] += 1
-            continue
+            if lat is not None:
+                ours[_mr_geocode_cache_key(name, addr)] = {"lat": lat, "lon": lon}
+                cache[_mr_geocode_cache_key(name, addr)] = {"lat": lat, "lon": lon}
+                dirty = True
+        how = "kakao" if lat is not None else "none"
+        if lat is None:
+            lat, lon = _mr_approx_coords(
+                addr,
+                _s(extra.get("지역")),
+                _s(extra.get("산업단지")),
+            )
+            info["approx"] += 1
+            how = "approx"
         points.append(
             {
                 "name": name,
@@ -2386,12 +2505,13 @@ def _mr_geocode_survey_sites(rows: list[dict], *, budget: int = MR_MAP_GEOCODE_B
                 "sup": _s(row.get("sup")),
                 "lat": lat,
                 "lon": lon,
-                "extra": row.get("extra") or {},
+                "how": how,
+                "extra": extra,
             }
         )
     info["budget_left"] = left
     if dirty:
-        _mr_save_geocode_cache(cache)
+        _mr_save_geocode_cache(ours)
     return _mr_spread_duplicate_coords(points), info
 
 
@@ -2662,12 +2782,19 @@ def _mr_live_map_html(sites: list | None = None) -> str:
     }});
   }}
   var siteMarkers = [];
+  var listEl = document.getElementById("siteList");
+  if (!sites || !sites.length) {{
+    listEl.innerHTML = "<div class='site-row'>표시할 시장조사 업체가 없습니다. 화성공장 DB는 제외합니다.</div>";
+  }}
   (sites || []).forEach(function (p, i) {{
     p.id = String(i);
-    var m = L.circleMarker([p.lat, p.lon], {{
-      radius: 7, color: "#ffffff", weight: 1.5, fillColor: "#ea580c", fillOpacity: 0.95
-    }}).addTo(map);
-    m.on("click", function () {{ showSite(p, m); }});
+    var m = null;
+    if (p.lat != null && p.lon != null) {{
+      m = L.circleMarker([p.lat, p.lon], {{
+        radius: 7, color: "#ffffff", weight: 1.5, fillColor: "#ea580c", fillOpacity: 0.95
+      }}).addTo(map);
+      m.on("click", function () {{ showSite(p, m); }});
+    }}
     siteMarkers.push(m);
     var row = document.createElement("button");
     row.type = "button";
@@ -2675,10 +2802,11 @@ def _mr_live_map_html(sites: list | None = None) -> str:
     row.setAttribute("data-id", p.id);
     row.innerHTML = "<span class='nm'>" + esc(p.name) + "</span><span class='ad'>" + esc(p.addr) + "</span>";
     row.addEventListener("click", function () {{ showSite(p, m); }});
-    document.getElementById("siteList").appendChild(row);
+    listEl.appendChild(row);
   }});
-  if (sites && sites.length) {{
-    var b = L.latLngBounds(sites.map(function (p) {{ return [p.lat, p.lon]; }}));
+  var withLL = (sites || []).filter(function (p) {{ return p.lat != null && p.lon != null; }});
+  if (withLL.length) {{
+    var b = L.latLngBounds(withLL.map(function (p) {{ return [p.lat, p.lon]; }}));
     if (b.isValid()) map.fitBounds(b.pad(0.14));
   }}
   placeParentStartBtn();
@@ -2710,10 +2838,10 @@ def _mr_render_live_map_section() -> None:
                 raw_sites, skipped_empty = _mr_survey_sites_for_map(df)
                 sites, geo_info = _mr_geocode_survey_sites(raw_sites)
             st.caption(
-                f"시장조사 {len(sites):,}곳 표시 · 주소없음 {skipped_empty:,} · "
-                f"좌표없음 {geo_info.get('no_coord', 0):,} · "
+                f"시장조사 {len(sites):,}곳 표시 · 화성공장 DB 제외 · "
+                f"주소없음 {skipped_empty:,} · "
                 f"캐시 {geo_info.get('cache_hits', 0):,} · "
-                f"신규조회 {geo_info.get('api_hits', 0):,}"
+                f"근사위치 {geo_info.get('approx', 0):,}"
             )
         except Exception as e:
             st.warning(f"시장조사 위치를 불러오지 못했습니다: {e}")

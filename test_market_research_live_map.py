@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import unittest
+from unittest.mock import patch
 
 
 class MarketResearchLiveMapTest(unittest.TestCase):
@@ -71,9 +72,10 @@ class MarketResearchLiveMapTest(unittest.TestCase):
             ]
         )
         sites, skipped = self.mr._mr_survey_sites_for_map(df)
-        self.assertEqual([s["name"] for s in sites], ["조사가스"])
+        self.assertEqual([s["name"] for s in sites], ["조사가스", "주소없음"])
         self.assertEqual(sites[0]["sup"], "신일가스")
         self.assertEqual(sites[0]["extra"]["업종"], "도금")
+        self.assertEqual(sites[1]["addr"], "화성")
         self.assertEqual(skipped, 1)
         self.assertNotIn("공장만", [s["name"] for s in sites])
 
@@ -101,7 +103,27 @@ class MarketResearchLiveMapTest(unittest.TestCase):
         self.assertIn("extraWrap", html)
         self.assertIn("showSite", html)
         self.assertIn("공급사", html)
+        self.assertIn("표시할 시장조사 업체가 없습니다", html)
         self.assertNotIn("kakao.maps.Map", html)
+
+    def test_geocode_falls_back_to_area_coords(self):
+        rows = [
+            {
+                "name": "조사가스",
+                "addr": "경기도 화성시 팔탄면 발안로 1",
+                "sup": "신일가스",
+                "extra": {"지역": "화성", "산업단지": "화성발안일반산업단지"},
+            }
+        ]
+        with patch.object(self.mr, "_mr_load_geocode_cache", return_value={}):
+            with patch.object(self.mr, "_mr_kakao_geocode_one", return_value=(None, None)):
+                with patch.object(self.mr, "_mr_load_json_cache", return_value={}):
+                    pts, info = self.mr._mr_geocode_survey_sites(rows, budget=0)
+        self.assertEqual(len(pts), 1)
+        self.assertEqual(pts[0]["name"], "조사가스")
+        self.assertIsNotNone(pts[0]["lat"])
+        self.assertIsNotNone(pts[0]["lon"])
+        self.assertEqual(info["approx"], 1)
 
     def test_html_embeds_survey_site(self):
         html = self.mr._mr_live_map_html(
