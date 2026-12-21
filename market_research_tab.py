@@ -3,11 +3,15 @@ from __future__ import annotations
 
 import io
 import json
+import math
 import os
 import pickle
 import re
 import shutil
 import unicodedata
+import urllib.error
+import urllib.parse
+import urllib.request
 import uuid
 from collections import Counter
 from datetime import date, datetime, timezone
@@ -2198,10 +2202,202 @@ MR_LIVE_MAP_EXPANDER = "📍 현장 지도 (아이패드 위치)"
 MR_VWORLD_BASE = "https://xdworld.vworld.kr/2d/Base/service/{z}/{x}/{y}.png"
 MR_VWORLD_SAT = "https://xdworld.vworld.kr/2d/Satellite/service/{z}/{x}/{y}.jpeg"
 MR_VWORLD_HYBRID = "https://xdworld.vworld.kr/2d/Hybrid/service/{z}/{x}/{y}.png"
+MR_KAKAO_REST_KEY = "21a8c4d7312051598c2e05dba0b9c0c7"
+MR_MAP_GEOCODE_FILE = os.path.join(MR_CACHE_DIR, "map_geocode.json")
+MR_TAB6_GEOCODE_FILE = os.path.join("uploaded_cache", "kakao_geocode_cache.json")
+MR_MAP_GEOCODE_BUDGET = 25
+MR_MAP_SITE_LIMIT = 400
+MR_MAP_EXTRA_KEYS = (
+    "조사일",
+    "지역",
+    "산업단지",
+    "업종",
+    "사용가스",
+    "담당자",
+    "연락처",
+    "비고",
+    "출처",
+)
 
 
-def _mr_live_map_html() -> str:
-    """아이패드(이 기기의 브라우저) GPS를 watchPosition으로 따라가는 지도 HTML."""
+def _mr_survey_sites_for_map(
+    df: pd.DataFrame, *, limit: int = MR_MAP_SITE_LIMIT
+) -> tuple[list[dict], int]:
+    """화성공장 DB 제외. 주소 있는 시장조사 업체만. (목록, 주소없음 건수)."""
+    if df is None or getattr(df, "empty", True):
+        return [], 0
+    view = df
+    if "_factory_only" in view.columns:
+        fac = view["_factory_only"].fillna(False)
+        if fac.dtype != bool:
+            fac = fac.astype(str).str.lower().isin(("true", "1", "yes"))
+        view = view[~fac]
+    if "출처" in view.columns:
+        src = view["출처"].fillna("").astype(str).str.strip()
+        view = view[src != "화성공장등록"]
+    out: list[dict] = []
+    skipped_empty = 0
+    for _, r in view.iterrows():
+        name = _s(r.get("업체명"))
+        addr = _s(r.get("주소"))
+        if len(name) < 2:
+            continue
+        if not addr:
+            skipped_empty += 1
+            continue
+        extra = {k: _s(r.get(k)) for k in MR_MAP_EXTRA_KEYS}
+        out.append(
+            {
+                "name": name,
+                "addr": addr,
+                "sup": _s(r.get("공급사")),
+                "extra": extra,
+            }
+        )
+        if len(out) >= limit:
+            break
+    return out, skipped_empty
+
+
+def _mr_geocode_cache_key(name: str, addr: str) -> str:
+    return f"{_s(name)}||{_s(addr)}"
+
+
+def _mr_load_geocode_cache() -> dict:
+    cache: dict = {}
+    for path in (MR_TAB6_GEOCODE_FILE, MR_MAP_GEOCODE_FILE):
+        try:
+            if not os.path.exists(path):
+                continue
+            raw = json.loads(Path(path).read_text(encoding="utf-8"))
+            if isinstance(raw, dict):
+                cache.update(raw)
+        except Exception:
+            continue
+    return cache
+
+
+def _mr_save_geocode_cache(cache: dict) -> None:
+    try:
+        os.makedirs(MR_CACHE_DIR, exist_ok=True)
+        Path(MR_MAP_GEOCODE_FILE).write_text(
+            json.dumps(cache, ensure_ascii=False),
+            encoding="utf-8",
+        )
+    except Exception:
+        pass
+
+
+def _mr_kakao_json(url: str, key: str, timeout: float = 2.5) -> dict:
+    req = urllib.request.Request(url, headers={"Authorization": f"KakaoAK {key}"})
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        return json.loads(resp.read().decode("utf-8"))
+
+
+def _mr_kakao_geocode_one(name: str, addr: str, key: str = MR_KAKAO_REST_KEY) -> tuple[float | None, float | None]:
+    """주소 우선, 실패 시 상호 키워드. 카카오맵 탭과 같은 REST."""
+    clean_addr = re.sub(r"\(.*?\)|\[.*?\]", "", addr or "")
+    clean_addr = clean_addr.split(",")[0].strip()
+    queries: list[tuple[str, str]] = []
+    if clean_addr:
+        queries.append(("address", clean_addr))
+        queries.append(("keyword", clean_addr))
+    if name:
+        queries.append(("keyword", name))
+    for kind, q in queries:
+        if not q:
+            continue
+        path = "address" if kind == "address" else "keyword"
+        url = (
+            f"https://dapi.kakao.com/v2/local/search/{path}.json?"
+            + urllib.parse.urlencode({"query": q})
+        )
+        try:
+            data = _mr_kakao_json(url, key)
+            docs = data.get("documents") or []
+            if not docs:
+                continue
+            lat = float(docs[0]["y"])
+            lon = float(docs[0]["x"])
+            if math.isfinite(lat) and math.isfinite(lon):
+                return lat, lon
+        except (urllib.error.URLError, TimeoutError, ValueError, KeyError, TypeError):
+            continue
+        except Exception:
+            continue
+    return None, None
+
+
+def _mr_spread_duplicate_coords(points: list[dict]) -> list[dict]:
+    """같은 좌표를 살짝 벌려 건건이 보이게."""
+    groups: dict[tuple[float, float], list[int]] = {}
+    for i, p in enumerate(points):
+        try:
+            key = (round(float(p["lat"]), 5), round(float(p["lon"]), 5))
+        except (KeyError, TypeError, ValueError):
+            continue
+        groups.setdefault(key, []).append(i)
+    for idxs in groups.values():
+        if len(idxs) < 2:
+            continue
+        n = len(idxs)
+        for k, i in enumerate(idxs):
+            ang = (2.0 * math.pi * k) / n
+            dist = 0.00018 * (1.0 + k // 8)
+            points[i]["lat"] = float(points[i]["lat"]) + dist * math.cos(ang)
+            points[i]["lon"] = float(points[i]["lon"]) + dist * math.sin(ang)
+    return points
+
+
+def _mr_geocode_survey_sites(rows: list[dict], *, budget: int = MR_MAP_GEOCODE_BUDGET) -> tuple[list[dict], dict]:
+    """캐시 우선 지오코딩. 화성공장 DB 행은 호출 전에 이미 걸러진 상태."""
+    info = {"cache_hits": 0, "api_hits": 0, "no_coord": 0, "budget_left": 0}
+    if not rows:
+        return [], info
+    cache = _mr_load_geocode_cache()
+    dirty = False
+    left = int(budget)
+    points: list[dict] = []
+    for row in rows:
+        name = _s(row.get("name"))
+        addr = _s(row.get("addr"))
+        key = _mr_geocode_cache_key(name, addr)
+        lat = lon = None
+        hit = cache.get(key)
+        if isinstance(hit, dict) and hit.get("lat") is not None and hit.get("lon") is not None:
+            try:
+                lat, lon = float(hit["lat"]), float(hit["lon"])
+                info["cache_hits"] += 1
+            except (TypeError, ValueError):
+                lat = lon = None
+        if lat is None and left > 0:
+            lat, lon = _mr_kakao_geocode_one(name, addr)
+            left -= 1
+            info["api_hits"] += 1
+            cache[key] = {"lat": lat, "lon": lon}
+            dirty = True
+        if lat is None or lon is None:
+            info["no_coord"] += 1
+            continue
+        points.append(
+            {
+                "name": name,
+                "addr": addr,
+                "sup": _s(row.get("sup")),
+                "lat": lat,
+                "lon": lon,
+                "extra": row.get("extra") or {},
+            }
+        )
+    info["budget_left"] = left
+    if dirty:
+        _mr_save_geocode_cache(cache)
+    return _mr_spread_duplicate_coords(points), info
+
+
+def _mr_live_map_html(sites: list | None = None) -> str:
+    """아이패드 GPS + 시장조사 업체 마커(화성공장 DB 제외)."""
+    sites_js = json.dumps(sites or [], ensure_ascii=False).replace("<", "\\u003c")
     return f"""<!DOCTYPE html>
 <html><head>
 <meta charset="utf-8"/>
@@ -2220,7 +2416,26 @@ def _mr_live_map_html() -> str:
   #follow, #base, #sat {{ background:#e2e8f0; color:#0f172a; }}
   #follow.on, #base.on, #sat.on {{ background:#1e293b; color:#fff; }}
   #status {{ font-size:12px; color:#334155; flex:1 1 180px; line-height:1.35; }}
-  #map {{ width:100%; height:620px; }}
+  #legend {{ padding:4px 10px 0; font-size:12px; color:#475569; }}
+  #legend i {{ display:inline-block; width:10px; height:10px; border-radius:50%; margin:0 4px 0 8px; }}
+  #map {{ width:100%; height:520px; }}
+  #siteList {{ max-height:168px; overflow-y:auto; background:#fff; border-top:1px solid #e2e8f0; }}
+  .site-row {{
+    display:block; width:100%; text-align:left; border:0; border-bottom:1px solid #f1f5f9;
+    background:#fff; padding:10px 12px; cursor:pointer; -webkit-tap-highlight-color:transparent;
+  }}
+  .site-row.on {{ background:#fff7ed; }}
+  .site-row .nm {{ display:block; font-size:13px; font-weight:700; color:#0f172a; }}
+  .site-row .ad {{ display:block; font-size:12px; color:#2563eb; text-decoration:underline; margin-top:2px; }}
+  #pickedBox {{ display:none; padding:10px 12px; background:#fff; border-top:1px solid #e2e8f0; }}
+  #pickedBox .k {{ color:#64748b; font-size:11px; }}
+  #pickedName {{ font-size:16px; font-weight:800; color:#0f172a; }}
+  #pickedAddr, #pickedSup {{ font-size:13px; color:#1e293b; margin-top:2px; }}
+  #extraWrap {{ background:#fff; border-top:1px solid #e2e8f0; padding:4px 12px 10px; }}
+  #extraWrap summary {{ font-size:18px; font-weight:800; letter-spacing:2px; color:#64748b; cursor:pointer; list-style:none; }}
+  #extraBody {{ font-size:13px; color:#334155; padding-top:6px; }}
+  #extraBody div {{ margin:4px 0; }}
+  #extraBody span {{ display:inline-block; min-width:72px; color:#64748b; }}
 </style>
 </head>
 <body>
@@ -2231,7 +2446,15 @@ def _mr_live_map_html() -> str:
   <button id="sat" type="button">위성</button>
   <span id="status">아이패드에서 파란 버튼을 누른 뒤 위치 권한을 허용하세요.</span>
 </div>
+<div id="legend"><i style="background:#2563eb"></i>내 위치(아이패드) <i style="background:#ea580c"></i>시장조사 업체 · 주소를 누르면 상세</div>
 <div id="map"></div>
+<div id="pickedBox">
+  <div id="pickedName"></div>
+  <div><span class="k">주소</span> <span id="pickedAddr"></span></div>
+  <div><span class="k">공급사</span> <span id="pickedSup"></span></div>
+</div>
+<div id="siteList"></div>
+<details id="extraWrap"><summary>…</summary><div id="extraBody">업체를 선택하면 나머지 항목이 여기에 나옵니다.</div></details>
 <script>
 (function () {{
   var DEFAULT_LAT = {MR_LIVE_MAP_DEFAULT_LAT};
@@ -2249,6 +2472,7 @@ def _mr_live_map_html() -> str:
   var watchId = null;
   var last = null;
   var usingSat = false;
+  var sites = {sites_js};
 
   function setStatus(t) {{
     var el = document.getElementById("status");
@@ -2407,6 +2631,56 @@ def _mr_live_map_html() -> str:
   }}
   document.getElementById("base").addEventListener("click", function () {{ setSat(false); }});
   document.getElementById("sat").addEventListener("click", function () {{ setSat(true); }});
+  function esc(s) {{
+    return String(s == null ? "" : s).replace(/[&<>"']/g, function (c) {{
+      return {{ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }}[c];
+    }});
+  }}
+  function showSite(p, mk) {{
+    follow = false;
+    var fb = document.getElementById("follow");
+    fb.classList.remove("on");
+    fb.textContent = "따라가기 OFF";
+    var html = "<b>" + esc(p.name) + "</b><br/>주소: " + esc(p.addr) + "<br/>공급사: " + esc(p.sup || "-");
+    if (mk) {{ mk.bindPopup(html).openPopup(); }}
+    map.setView([p.lat, p.lon], Math.max(map.getZoom(), 15), {{ animate: true }});
+    document.getElementById("pickedName").textContent = p.name || "";
+    document.getElementById("pickedAddr").textContent = p.addr || "";
+    document.getElementById("pickedSup").textContent = p.sup || "-";
+    document.getElementById("pickedBox").style.display = "block";
+    var extra = p.extra || {{}};
+    var keys = ["조사일","지역","산업단지","업종","사용가스","담당자","연락처","비고","출처"];
+    var lines = [];
+    keys.forEach(function (k) {{
+      var v = extra[k];
+      if (v) lines.push("<div><span>" + esc(k) + "</span> " + esc(v) + "</div>");
+    }});
+    document.getElementById("extraBody").innerHTML = lines.join("") || "<div>추가 항목 없음</div>";
+    var rows = document.querySelectorAll("#siteList .site-row");
+    rows.forEach(function (el) {{
+      el.classList.toggle("on", el.getAttribute("data-id") === String(p.id));
+    }});
+  }}
+  var siteMarkers = [];
+  (sites || []).forEach(function (p, i) {{
+    p.id = String(i);
+    var m = L.circleMarker([p.lat, p.lon], {{
+      radius: 7, color: "#ffffff", weight: 1.5, fillColor: "#ea580c", fillOpacity: 0.95
+    }}).addTo(map);
+    m.on("click", function () {{ showSite(p, m); }});
+    siteMarkers.push(m);
+    var row = document.createElement("button");
+    row.type = "button";
+    row.className = "site-row";
+    row.setAttribute("data-id", p.id);
+    row.innerHTML = "<span class='nm'>" + esc(p.name) + "</span><span class='ad'>" + esc(p.addr) + "</span>";
+    row.addEventListener("click", function () {{ showSite(p, m); }});
+    document.getElementById("siteList").appendChild(row);
+  }});
+  if (sites && sites.length) {{
+    var b = L.latLngBounds(sites.map(function (p) {{ return [p.lat, p.lon]; }}));
+    if (b.isValid()) map.fitBounds(b.pad(0.14));
+  }}
   placeParentStartBtn();
   setInterval(pullParentGps, 400);
   window.addEventListener("pagehide", function () {{
@@ -2425,14 +2699,28 @@ def _mr_render_live_map_section() -> None:
     with st.expander(MR_LIVE_MAP_EXPANDER, expanded=_mr_is_touch_ui()):
         st.caption(
             "위치는 **이 화면을 연 아이패드(또는 휴대폰) GPS**입니다. "
-            "사무실 PC·맥 위치가 아닙니다. 아이패드에서 클라우드 주소를 연 뒤 "
-            "**아이패드 위치 따라가기**를 누르고 위치 권한을 허용하세요. "
-            "이동할 때마다 파란 점이 갱신됩니다. HTTPS에서만 동작합니다."
+            "**화성공장 DB는 제외**하고 시장조사한 업체만 주황 점으로 건건이 표시합니다. "
+            "주소를 누르면 지도에 **업체명·주소·공급사**가 바로 뜨고, "
+            "나머지 항목은 지도 아래 **…** 에 나옵니다."
         )
+        sites: list[dict] = []
+        try:
+            with st.spinner("시장조사 위치 표시 중…"):
+                df, _, _, _ = _mr_load_tab_bundle()
+                raw_sites, skipped_empty = _mr_survey_sites_for_map(df)
+                sites, geo_info = _mr_geocode_survey_sites(raw_sites)
+            st.caption(
+                f"시장조사 {len(sites):,}곳 표시 · 주소없음 {skipped_empty:,} · "
+                f"좌표없음 {geo_info.get('no_coord', 0):,} · "
+                f"캐시 {geo_info.get('cache_hits', 0):,} · "
+                f"신규조회 {geo_info.get('api_hits', 0):,}"
+            )
+        except Exception as e:
+            st.warning(f"시장조사 위치를 불러오지 못했습니다: {e}")
         try:
             import streamlit.components.v1 as components
 
-            components.html(_mr_live_map_html(), height=720, scrolling=False)
+            components.html(_mr_live_map_html(sites), height=980, scrolling=True)
         except Exception as e:
             st.error(f"현장 지도를 불러오지 못했습니다: {e}")
 
