@@ -408,6 +408,8 @@ class MarketResearchLiveMapTest(unittest.TestCase):
         self.assertIn('selection_mode="single-row"', src)
         self.assertIn("_mr_pickable_company_table", src)
         self.assertIn('key="mr_tbl_main"', src)
+        self.assertIn('지도로 볼 업체', src)
+        self.assertIn("_mr_render_site_map", src)
 
     def test_app_py_tabs_untouched(self):
         import pathlib
