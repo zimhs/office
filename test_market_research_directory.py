@@ -1,0 +1,189 @@
+"""시장조사 탭 — 대분류(시장조사/충전소/판매점) 종속 검색."""
+from __future__ import annotations
+
+import unittest
+
+import pandas as pd
+
+import market_research_cascade as mr_cascade
+import market_research_tab as mr
+
+
+def _row(
+    name: str,
+    *,
+    cat: str = "시장조사",
+    region: str = "화성",
+    complex_name: str = "화성발안일반산업단지",
+    addr: str = "경기도 화성시 팔탄면 발안로 1",
+    gas: str = "LN2",
+    note: str = "방문",
+    factory: bool = False,
+    survey_date: str = "2026-09-16",
+) -> dict:
+    search = " ".join([cat, name, addr, complex_name, gas, note, survey_date]).casefold()
+    return {
+        "대분류": cat,
+        "업체명": name,
+        "주소": addr,
+        "지역": region,
+        "산업단지": complex_name,
+        "업종": "제조",
+        "사용가스": gas,
+        "공급사": "신일가스" if cat == "시장조사" else "",
+        "담당자": "",
+        "연락처": "",
+        "비고": note,
+        "출처": "고압가스인허가" if cat in mr.MR_DIRECTORY_CATS else "지역시장조사",
+        "시트": cat,
+        "조사일": survey_date,
+        "_factory_only": factory,
+        "_search": search,
+    }
+
+
+class MarketResearchDirectoryTest(unittest.TestCase):
+    def test_kind_mapping(self):
+        self.assertEqual(mr._hp_gas_kind("산업용용기충전"), "충전소")
+        self.assertEqual(mr._hp_gas_kind("판매점"), "판매점")
+        self.assertEqual(mr._hp_gas_kind("충전소"), "충전소")
+        self.assertEqual(mr._hp_gas_kind(""), "")
+
+    def test_filter_category_and_search(self):
+        df = pd.DataFrame(
+            [
+                _row("조사가스"),
+                _row("대승산업가스", cat="충전소", region="안성", complex_name="안성일반산업단지", addr="경기도 안성시 서운면 안성맞춤대로 114", gas="", note="제조 충전", survey_date=""),
+                _row("한미가스", cat="판매점", region="안성", complex_name="미분류", addr="경기도 안성시 안성맞춤대로 1226", gas="", note="판매", survey_date=""),
+                _row("공장만", factory=True),
+            ]
+        )
+        all_rows = mr._filter_frame(
+            df, regions=(), complexes=(), suppliers=(), query="", include_factory=False
+        )
+        self.assertEqual(set(all_rows["업체명"]), {"조사가스", "대승산업가스", "한미가스"})
+
+        only_fill = mr._filter_frame(
+            df,
+            regions=(),
+            complexes=(),
+            suppliers=(),
+            query="",
+            include_factory=False,
+            categories=("충전소",),
+        )
+        self.assertEqual(list(only_fill["업체명"]), ["대승산업가스"])
+
+        by_region = mr._filter_frame(
+            df,
+            regions=("안성",),
+            complexes=(),
+            suppliers=(),
+            query="",
+            include_factory=False,
+            categories=("충전소", "판매점"),
+        )
+        self.assertEqual(set(by_region["업체명"]), {"대승산업가스", "한미가스"})
+
+        by_q = mr._filter_frame(
+            df,
+            regions=(),
+            complexes=(),
+            suppliers=(),
+            query="안성 충전",
+            include_factory=False,
+        )
+        self.assertEqual(list(by_q["업체명"]), ["대승산업가스"])
+
+    def test_date_filter_keeps_directory_when_all(self):
+        df = pd.DataFrame(
+            [
+                _row("조사가스", survey_date="2026-09-16"),
+                _row("옛조사", survey_date="2026-08-01"),
+                _row("대승산업가스", cat="충전소", survey_date=""),
+            ]
+        )
+        view = mr._filter_frame(
+            df,
+            regions=(),
+            complexes=(),
+            suppliers=(),
+            query="",
+            include_factory=False,
+            date_from="2026-09-01",
+            date_to="2026-09-30",
+        )
+        self.assertEqual(set(view["업체명"]), {"조사가스", "대승산업가스"})
+
+        only_survey = mr._filter_frame(
+            df,
+            regions=(),
+            complexes=(),
+            suppliers=(),
+            query="",
+            include_factory=False,
+            date_from="2026-09-01",
+            date_to="2026-09-30",
+            categories=("시장조사",),
+        )
+        self.assertEqual(list(only_survey["업체명"]), ["조사가스"])
+
+    def test_cascade_depends_on_category(self):
+        df = pd.DataFrame(
+            [
+                _row("조사가스", region="화성", complex_name="화성발안일반산업단지"),
+                _row(
+                    "대승산업가스",
+                    cat="충전소",
+                    region="안성",
+                    complex_name="안성일반산업단지",
+                    addr="경기도 안성시 서운면",
+                ),
+                _row(
+                    "부산판매",
+                    cat="판매점",
+                    region="부산",
+                    complex_name="미분류",
+                    addr="부산광역시 강서구",
+                ),
+            ]
+        )
+        idx = mr_cascade.build_cascade_index(df)
+        self.assertEqual(mr_cascade.region_opts(idx, include_factory=False, category="시장조사"), ["화성"])
+        self.assertEqual(mr_cascade.region_opts(idx, include_factory=False, category="충전소"), ["안성"])
+        self.assertIn("부산", mr_cascade.region_opts(idx, include_factory=False, category="판매점"))
+        all_regs = mr_cascade.region_opts(idx, include_factory=False, category="전체")
+        self.assertEqual(set(all_regs), {"화성", "안성", "부산"})
+        self.assertEqual(
+            mr_cascade.complex_opts(idx, ["안성"], include_factory=False, category="충전소"),
+            ["안성일반산업단지"],
+        )
+        self.assertEqual(
+            mr_cascade.complex_opts(idx, ["화성"], include_factory=False, category="충전소"),
+            [],
+        )
+
+    def test_map_skips_directory_rows(self):
+        df = pd.DataFrame(
+            [
+                _row("조사가스"),
+                _row("대승산업가스", cat="충전소"),
+                _row("한미가스", cat="판매점"),
+            ]
+        )
+        sites, skipped = mr._mr_survey_sites_for_map(df)
+        self.assertEqual([s["name"] for s in sites], ["조사가스"])
+        self.assertEqual(skipped, 0)
+
+    def test_ui_has_category_first(self):
+        src = open(mr.__file__, encoding="utf-8").read()
+        self.assertIn('key="mr_w_cat"', src)
+        self.assertIn("st.radio(", src)
+        self.assertIn('"대분류"', src)
+        self.assertLess(src.index('key="mr_w_cat"'), src.index('key="mr_w_region"'))
+        self.assertIn("hp_gas_directory.csv", src)
+        self.assertIn("대분류 → 지역 → 산업단지 → 공급사 순으로 고른 뒤 **적용**을 누르세요.", src)
+
+
+if __name__ == "__main__":
+    unittest.main()

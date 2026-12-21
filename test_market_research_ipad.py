@@ -19,7 +19,7 @@ class MarketResearchIpadSelectTest(unittest.TestCase):
         with open(self.mr.__file__, encoding="utf-8") as f:
             src = f.read()
         self.assertIn("@st.fragment\ndef _mr_filter_and_results(", src)
-        self.assertIn("지역 → 산업단지 → 공급사 순으로 고른 뒤 **적용**을 누르세요.", src)
+        self.assertIn("대분류 → 지역 → 산업단지 → 공급사 순으로 고른 뒤 **적용**을 누르세요.", src)
         self.assertIn("if _mr_is_touch_ui():", src)
         self.assertIn("_mr_filter_and_results_body", src)
         self.assertIn("html.dashboard-touch-mode [role=\"option\"]", src)

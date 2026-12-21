@@ -31,6 +31,9 @@ except Exception:  # pragma: no cover
     load_workbook = None
 
 MR_CACHE_DIR = os.path.join("uploaded_cache", "market_research")
+MR_HP_GAS_FILE = os.path.join(MR_CACHE_DIR, "hp_gas_directory.csv")
+MR_CATEGORIES = ("전체", "시장조사", "충전소", "판매점")
+MR_DIRECTORY_CATS = frozenset({"충전소", "판매점"})
 MR_MANUAL_FILE = os.path.join(MR_CACHE_DIR, "manual_entries.json")
 MR_UPLOAD_DIR = os.path.join(MR_CACHE_DIR, "uploads")
 MR_UPLOAD_MANIFEST = os.path.join(MR_UPLOAD_DIR, "manifest.json")
@@ -593,6 +596,75 @@ def save_manual_entries(entries: list[dict]) -> None:
             break
 
 
+def _hp_gas_kind(raw) -> str:
+    s = _s(raw)
+    if s in {"충전소", "산업용용기충전", "산업용 용기충전"}:
+        return "충전소"
+    if s in {"판매점", "판매", "대리점"}:
+        return "판매점"
+    if "충전" in s:
+        return "충전소"
+    if "판매" in s or "대리" in s:
+        return "판매점"
+    return ""
+
+
+def load_hp_gas_directory_records() -> list[dict]:
+    """행정안전부 고압가스 인허가 — 산업용 용기충전소·판매점."""
+    path = MR_HP_GAS_FILE
+    if not os.path.isfile(path):
+        return []
+    try:
+        df = pd.read_csv(path, encoding="utf-8-sig")
+    except Exception:
+        try:
+            df = pd.read_csv(path, encoding="utf-8")
+        except Exception:
+            return []
+    if df is None or df.empty:
+        return []
+    records: list[dict] = []
+    for _, r in df.iterrows():
+        name = _s(r.get("사업장명"))
+        if len(name) < 2:
+            continue
+        kind = _hp_gas_kind(r.get("대분류") or r.get("구분"))
+        if kind not in MR_DIRECTORY_CATS:
+            continue
+        road = _s(r.get("도로명주소"))
+        lot = _s(r.get("지번주소"))
+        addr = road or lot
+        sido = _s(r.get("시도"))
+        sigungu = _s(r.get("시군구"))
+        note_bits = []
+        for k in ("업태", "제조구분", "영업상태", "인허가일자"):
+            v = _s(r.get(k))
+            if v:
+                note_bits.append(f"{k} {v}")
+        rec = _attach_complex(
+            {
+                "출처": "고압가스인허가",
+                "파일": Path(path).name,
+                "시트": kind,
+                "지역": infer_region(sido, sigungu, addr, name) or "미분류",
+                "업체명": name,
+                "주소": addr,
+                "업종": _s(r.get("업태")) or kind,
+                "사용가스": "",
+                "공급사": "",
+                "담당자": "",
+                "연락처": "",
+                "비고": " · ".join(note_bits),
+                "산업단지": "",
+                "조사일": "",
+                "대분류": kind,
+                "병합건수": 1,
+            }
+        )
+        records.append(rec)
+    return records
+
+
 def _attach_complex(rec: dict, *, explicit: str = "") -> dict:
     """레코드에 산업단지 필드 보정."""
     ex = _s(explicit) or _s(rec.get("산업단지"))
@@ -727,6 +799,8 @@ def _list_xlsx(root: str) -> list[Path]:
         return out
     for f in sorted(p.rglob("*.xlsx")):
         if f.name.startswith("~$"):
+            continue
+        if "고압가스" in f.name:
             continue
         out.append(f)
     return out
@@ -1299,6 +1373,8 @@ def load_market_research_frame(_cache_sig: str) -> tuple[pd.DataFrame, int, int]
             records.extend(_parse_by_kind(p, kind_map[name]))
             continue
         n = nfc.lower()
+        if "고압가스" in nfc:
+            continue
         if "스페셜" in nfc or "스폐셜" in nfc:
             continue
         if "lco2" in n or "경쟁사" in nfc:
@@ -1328,6 +1404,7 @@ def load_market_research_frame(_cache_sig: str) -> tuple[pd.DataFrame, int, int]
         "출처",
         "파일",
         "시트",
+        "대분류",
         "지역",
         "산업단지",
         "업체명",
@@ -1343,12 +1420,24 @@ def load_market_research_frame(_cache_sig: str) -> tuple[pd.DataFrame, int, int]
         "조사일",
     ]
     if not records:
-        return pd.DataFrame(columns=empty_cols), 0, 0
-
-    df = pd.DataFrame(records)
-    df = df[df["업체명"].map(lambda x: len(_s(x)) >= 2)].copy()
-    raw_n = len(df)
-    merged, removed = merge_duplicate_rows(df)
+        merged = pd.DataFrame(columns=empty_cols)
+        raw_n = 0
+        removed = 0
+    else:
+        df = pd.DataFrame(records)
+        df = df[df["업체명"].map(lambda x: len(_s(x)) >= 2)].copy()
+        raw_n = len(df)
+        merged, removed = merge_duplicate_rows(df)
+    if "대분류" not in merged.columns:
+        merged["대분류"] = "시장조사"
+    else:
+        merged["대분류"] = merged["대분류"].map(lambda x: _s(x) or "시장조사")
+    dir_recs = load_hp_gas_directory_records()
+    if dir_recs:
+        raw_n += len(dir_recs)
+        merged = pd.concat(
+            [merged, pd.DataFrame(dir_recs)], ignore_index=True, sort=False
+        )
     # 검색·필터 가속용 사전계산 컬럼
     for c in (
         "업체명",
@@ -1364,6 +1453,7 @@ def load_market_research_frame(_cache_sig: str) -> tuple[pd.DataFrame, int, int]
         "지역",
         "산업단지",
         "조사일",
+        "대분류",
     ):
         if c not in merged.columns:
             merged[c] = ""
@@ -1375,7 +1465,9 @@ def load_market_research_frame(_cache_sig: str) -> tuple[pd.DataFrame, int, int]
     lookup = _build_area_complex_lookup_from_records(fac_for_lookup)
     merged, _ = enrich_unclassified_complexes(merged, lookup)
     merged["_search"] = (
-        merged["업체명"]
+        merged["대분류"]
+        + " "
+        + merged["업체명"]
         + " "
         + merged["주소"]
         + " "
@@ -1422,7 +1514,7 @@ def _cached_cache_signature() -> str:
             parts.append(f"{p.name}:{os.path.getsize(p)}")
         except OSError:
             parts.append(p.name)
-    for extra in (_manual_entries_path(), MR_UPLOAD_MANIFEST):
+    for extra in (_manual_entries_path(), MR_UPLOAD_MANIFEST, MR_HP_GAS_FILE):
         try:
             if not os.path.exists(extra):
                 continue
@@ -1439,6 +1531,7 @@ def _cache_signature() -> str:
 
 
 _MR_SHOW_COLS = [
+    "대분류",
     "조사일",
     "지역",
     "산업단지",
@@ -1483,24 +1576,34 @@ def _filter_frame(
     hide_unclassified: bool = False,
     date_from: str = "",
     date_to: str = "",
-    _logic_ver: int = 12,
+    categories: tuple = (),
+    _logic_ver: int = 13,
 ) -> pd.DataFrame:
     """가벼운 필터 — Pandas str.contains 대신 초고속 List Comprehension 적용"""
     view = df
     if not include_factory:
         view = view[~view["_factory_only"]]
+    cats = tuple(c for c in (categories or ()) if c and c != "전체")
+    if cats and "대분류" in view.columns:
+        cat_set = {str(c).strip() for c in cats}
+        view = view[view["대분류"].astype(str).str.strip().isin(cat_set)]
     if hide_unclassified and "산업단지" in view.columns:
         view = view[view["산업단지"] != "미분류"]
     d0 = _normalize_survey_date(date_from)
     d1 = _normalize_survey_date(date_to)
     if (d0 or d1) and "조사일" in view.columns:
         days = view["조사일"].map(_normalize_survey_date)
-        mask = days.str.len() > 0
+        has_day = days.str.len() > 0
+        mask = has_day
         if d0:
             mask = mask & (days >= d0)
         if d1:
             mask = mask & (days <= d1)
-        view = view[mask]
+        if "대분류" in view.columns:
+            directory = view["대분류"].astype(str).isin(list(MR_DIRECTORY_CATS))
+            view = view[directory | mask]
+        else:
+            view = view[mask]
     if regions:
         reg_set = {str(r).strip() for r in regions}
         view = view[view["지역"].astype(str).str.strip().isin(reg_set)]
@@ -1593,7 +1696,8 @@ def _mr_widget_key(prefix: str, parts: list[str]) -> str:
 @st.cache_data(show_spinner=False, ttl=600)
 def _cached_mr_cascade_index(_cache_sig: str) -> dict:
     if mr_cascade is None:
-        return {"survey": {"cxr": {}, "cxa": [], "sr": {}, "src": {}, "sa": []}, "all": {"cxr": {}, "cxa": [], "sr": {}, "src": {}, "sa": []}}
+        empty = {"cxr": {}, "cxa": [], "sr": {}, "src": {}, "sa": []}
+        return {"survey": empty, "all": empty, "union": empty, "cat": {}}
     frame, _, _ = load_market_research_frame(_cache_sig)
     return mr_cascade.build_cascade_index(frame)
 
@@ -1617,10 +1721,8 @@ def _cached_mr_tab_bundle(_cache_sig: str) -> tuple[pd.DataFrame, int, int, dict
     df, raw_n, removed_n = load_market_research_frame(_cache_sig)
     slim = _mr_slim_frame(df)
     if mr_cascade is None:
-        cascade: dict = {
-            "survey": {"cxr": {}, "cxa": [], "sr": {}, "src": {}, "sa": []},
-            "all": {"cxr": {}, "cxa": [], "sr": {}, "src": {}, "sa": []},
-        }
+        empty = {"cxr": {}, "cxa": [], "sr": {}, "src": {}, "sa": []}
+        cascade: dict = {"survey": empty, "all": empty, "union": empty, "cat": {}}
     else:
         cascade = mr_cascade.build_cascade_index(df)
     _bundle_disk_save(_cache_sig, slim, raw_n, removed_n, cascade)
@@ -1801,6 +1903,9 @@ def _mr_ensure_draft_widgets() -> None:
     if "mr_w_date_to" not in st.session_state:
         _d1 = _normalize_survey_date(st.session_state.get("mr_v6_date_to"))
         st.session_state["mr_w_date_to"] = date.fromisoformat(_d1) if _d1 else None
+    if "mr_w_cat" not in st.session_state:
+        _cat = str(st.session_state.get("mr_v6_cat") or "전체").strip()
+        st.session_state["mr_w_cat"] = _cat if _cat in MR_CATEGORIES else "전체"
 
 
 def _mr_apply_draft_filters(cascade: dict) -> dict:
@@ -1813,6 +1918,9 @@ def _mr_apply_draft_filters(cascade: dict) -> dict:
     q_in = str(st.session_state.get("mr_w_q") or "").strip()
     d_from = _normalize_survey_date(st.session_state.get("mr_w_date_from"))
     d_to = _normalize_survey_date(st.session_state.get("mr_w_date_to"))
+    cat_in = str(st.session_state.get("mr_w_cat") or "전체").strip()
+    if cat_in not in MR_CATEGORIES:
+        cat_in = "전체"
 
     st.session_state["mr_v6_region"] = r_in
     st.session_state["mr_v6_q"] = q_in
@@ -1820,12 +1928,22 @@ def _mr_apply_draft_filters(cascade: dict) -> dict:
     st.session_state["mr_v6_hide"] = hide_in
     st.session_state["mr_v6_date_from"] = d_from
     st.session_state["mr_v6_date_to"] = d_to
-    new_cx = mr_cascade.complex_opts(cascade, r_in, include_factory=fac_in)
+    st.session_state["mr_v6_cat"] = cat_in
+    new_reg = mr_cascade.region_opts(
+        cascade, include_factory=fac_in, category=cat_in
+    )
+    kept_r = [x for x in r_in if x in set(new_reg)]
+    st.session_state["mr_v6_region"] = kept_r
+    new_cx = mr_cascade.complex_opts(
+        cascade, kept_r, include_factory=fac_in, category=cat_in
+    )
     kept_c = [x for x in c_in if x in new_cx]
     st.session_state["mr_v6_complex"] = kept_c
-    new_sup = mr_cascade.supplier_opts(cascade, r_in, kept_c, include_factory=fac_in)
+    new_sup = mr_cascade.supplier_opts(
+        cascade, kept_r, kept_c, include_factory=fac_in, category=cat_in
+    )
     st.session_state["mr_v6_sup"] = [x for x in s_in if x in new_sup]
-    return {"regions": r_in, "complexes": len(kept_c), "query": q_in}
+    return {"regions": kept_r, "complexes": len(kept_c), "query": q_in, "category": cat_in}
 
 
 def _mr_filter_and_results_body(
@@ -1844,20 +1962,31 @@ def _mr_filter_and_results_body(
     touch_kw = _mr_touch_kwargs()
 
     if _mr_is_touch_ui():
-        st.caption("지역 → 산업단지 → 공급사 · 검색을 고르면 바로 적용됩니다.")
+        st.caption("대분류 → 지역 → 산업단지 → 공급사 · 검색을 고르면 바로 적용됩니다.")
     else:
-        st.caption("지역 → 산업단지 → 공급사 순으로 고른 뒤 **적용**을 누르세요.")
+        st.caption("대분류 → 지역 → 산업단지 → 공급사 순으로 고른 뒤 **적용**을 누르세요.")
 
     draft_r = list(st.session_state.get("mr_w_region") or [])
     draft_c = list(st.session_state.get("mr_w_complex") or [])
     draft_fac = bool(st.session_state.get("mr_w_fac", False))
+    draft_cat = str(st.session_state.get("mr_w_cat") or "전체").strip()
+    if draft_cat not in MR_CATEGORIES:
+        draft_cat = "전체"
+        st.session_state["mr_w_cat"] = draft_cat
 
-    form_cx_opts = mr_cascade.complex_opts(cascade, draft_r, include_factory=draft_fac)
+    form_region_opts = mr_cascade.region_opts(
+        cascade, include_factory=draft_fac, category=draft_cat
+    )
+    if not form_region_opts:
+        form_region_opts = list(regions)
+    form_cx_opts = mr_cascade.complex_opts(
+        cascade, draft_r, include_factory=draft_fac, category=draft_cat
+    )
     form_sup_opts = mr_cascade.supplier_opts(
-        cascade, draft_r, draft_c, include_factory=draft_fac
+        cascade, draft_r, draft_c, include_factory=draft_fac, category=draft_cat
     )
 
-    reg_set = set(regions)
+    reg_set = set(form_region_opts)
     cx_set = set(form_cx_opts)
     sup_set = set(form_sup_opts)
     st.session_state["mr_w_region"] = [
@@ -1871,6 +2000,14 @@ def _mr_filter_and_results_body(
     ]
 
     with st.container(border=True):
+        st.radio(
+            "대분류",
+            options=list(MR_CATEGORIES),
+            horizontal=True,
+            key="mr_w_cat",
+            help="시장조사 · 충전소 · 판매점. 전체를 고르면 2,400여 곳을 같이 검색합니다.",
+            **touch_kw,
+        )
         c_fac, c_hide = st.columns(2)
         with c_fac:
             st.checkbox("화성공장 DB(단독) 포함", key="mr_w_fac", **touch_kw)
@@ -1881,7 +2018,7 @@ def _mr_filter_and_results_body(
         with f1:
             st.multiselect(
                 "지역",
-                options=regions,
+                options=form_region_opts,
                 key="mr_w_region",
                 placeholder="전체 지역",
                 **touch_kw,
@@ -1951,8 +2088,13 @@ def _mr_filter_and_results_body(
     app_hide = bool(st.session_state.get("mr_v6_hide", False))
     app_d0 = _normalize_survey_date(st.session_state.get("mr_v6_date_from"))
     app_d1 = _normalize_survey_date(st.session_state.get("mr_v6_date_to"))
+    app_cat = str(st.session_state.get("mr_v6_cat") or "전체").strip()
+    if app_cat not in MR_CATEGORIES:
+        app_cat = "전체"
 
     _applied_parts = []
+    if app_cat and app_cat != "전체":
+        _applied_parts.append("대분류=" + app_cat)
     if app_r:
         _applied_parts.append("지역=" + "·".join(app_r))
     if app_c:
@@ -1982,6 +2124,7 @@ def _mr_filter_and_results_body(
         hide_unclassified=app_hide,
         date_from=app_d0,
         date_to=app_d1,
+        categories=(app_cat,) if app_cat != "전체" else (),
     )
 
     show_cols = [c for c in _MR_SHOW_COLS if c in view.columns]
@@ -2167,23 +2310,27 @@ def _mr_loaded_panel(latest_update_str: str = "") -> None:
 
     st.markdown("##### 조회 요약")
     n_all = len(df)
-    n_survey = int((~df["_factory_only"]).sum())
+    if "대분류" in df.columns:
+        n_survey = int((df["대분류"].astype(str) == "시장조사").sum())
+        n_fill = int((df["대분류"].astype(str) == "충전소").sum())
+        n_sale = int((df["대분류"].astype(str) == "판매점").sum())
+    else:
+        n_survey = int((~df["_factory_only"]).sum()) if "_factory_only" in df.columns else n_all
+        n_fill = 0
+        n_sale = 0
     n_merged_rows = int((df["병합건수"] > 1).sum()) if "병합건수" in df.columns else 0
     n_complex = int((df["산업단지"] != "미분류").sum()) if "산업단지" in df.columns else 0
     c1, c2, c3, c4 = st.columns(4)
-    c1.markdown(_metric_box("병합 후 업체", f"{n_all:,}"), unsafe_allow_html=True)
-    c2.markdown(_metric_box("조사·경쟁사", f"{n_survey:,}"), unsafe_allow_html=True)
-    c3.markdown(_metric_box("산업단지 분류", f"{n_complex:,}"), unsafe_allow_html=True)
-    c4.markdown(
-        _metric_box("원본→병합", f"{raw_n:,}→{n_all:,}"),
-        unsafe_allow_html=True,
+    c1.markdown(_metric_box("전체 검색", f"{n_all:,}"), unsafe_allow_html=True)
+    c2.markdown(_metric_box("시장조사", f"{n_survey:,}"), unsafe_allow_html=True)
+    c3.markdown(_metric_box("충전소", f"{n_fill:,}"), unsafe_allow_html=True)
+    c4.markdown(_metric_box("판매점", f"{n_sale:,}"), unsafe_allow_html=True)
+    st.caption(
+        f"산업단지 분류 {n_complex:,} · 원본→병합 {raw_n:,}→{n_all:,}"
+        + (f" · 중복병합 {removed_n:,}건" if removed_n else "")
+        + (f" · 병합 업체 {n_merged_rows:,}곳" if n_merged_rows else "")
+        + " · 대분류에서 시장조사/충전소/판매점을 고르면 지역·산업단지·검색이 따라갑니다."
     )
-    if removed_n:
-        st.caption(
-            f"중복 {removed_n:,}건 병합 · 병합 업체 {n_merged_rows:,}곳. "
-            "단지명은 공장등록 DB + 주소 키워드로 붙입니다 (웹검색 없음)."
-        )
-
     regions = sorted(
         [r for r in df["지역"].dropna().unique().tolist() if r],
         key=lambda x: (x == "미분류", x),
@@ -2300,6 +2447,8 @@ def _mr_survey_sites_for_map(
     fac = _mr_factory_row_mask(view)
     if fac is not None:
         view = view[~fac]
+    if "대분류" in view.columns:
+        view = view[~view["대분류"].astype(str).isin(list(MR_DIRECTORY_CATS))]
     out: list[dict] = []
     skipped_empty = 0
     for _, r in view.iterrows():
