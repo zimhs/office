@@ -3251,89 +3251,11 @@ def _mr_direct_sites_for_map() -> tuple[list[dict], dict]:
     return points, info
 
 
-def _hp_addr_key(addr: str) -> str:
-    text = re.sub(r"\([^)]*\)", "", _s(addr))
-    return re.sub(r"\s+", "", text)
-
-
-def _hp_gas_coord_index(raw: bytes) -> dict[str, tuple[float, float]]:
-    """원본 좌표를 업체명+주소 키로 모은다."""
-    frame = None
-    for enc in ("cp949", "utf-8-sig", "utf-8"):
-        try:
-            frame = pd.read_csv(io.BytesIO(raw), encoding=enc, low_memory=False)
-            break
-        except Exception:
-            frame = None
-    if frame is None or frame.empty:
-        return {}
-    cols = {str(c).strip(): c for c in frame.columns}
-    name_c = cols.get("사업장명")
-    road_c = cols.get("도로명주소")
-    lot_c = cols.get("지번주소")
-    x_c = cols.get("좌표정보(X)")
-    y_c = cols.get("좌표정보(Y)")
-    if not name_c or not x_c or not y_c:
-        return {}
-    index: dict[str, tuple[float, float]] = {}
-    for row in frame.to_dict("records"):
-        lat, lon = _hp_tm5174_to_wgs84(row.get(x_c), row.get(y_c))
-        if lat is None or lon is None:
-            continue
-        name = _s(row.get(name_c))
-        if len(name) < 2:
-            continue
-        xy = (lat, lon)
-        for col in (road_c, lot_c):
-            if not col:
-                continue
-            key = _hp_addr_key(row.get(col))
-            if len(key) >= 6:
-                index.setdefault(f"{name}||{key}", xy)
-    return index
-
-
-def _hp_gas_fill_missing_coords(df: pd.DataFrame, index: dict[str, tuple[float, float]]) -> pd.DataFrame:
-    """목록에 있는 업체의 좌표만 채운다. 행은 지우지 않는다."""
-    out = df.copy()
-    if "위도" not in out.columns:
-        out["위도"] = pd.NA
-    if "경도" not in out.columns:
-        out["경도"] = pd.NA
-    lats = []
-    lons = []
-    for _, r in out.iterrows():
-        lat = r.get("위도")
-        lon = r.get("경도")
-        try:
-            lat_f, lon_f = float(lat), float(lon)
-            if math.isfinite(lat_f) and math.isfinite(lon_f):
-                lats.append(round(lat_f, 6))
-                lons.append(round(lon_f, 6))
-                continue
-        except (TypeError, ValueError):
-            pass
-        name = _s(r.get("사업장명"))
-        found = None
-        for addr in (_s(r.get("도로명주소")), _s(r.get("지번주소"))):
-            key = _hp_addr_key(addr)
-            if len(key) >= 6:
-                found = index.get(f"{name}||{key}")
-                if found:
-                    break
-        if found:
-            lats.append(round(found[0], 6))
-            lons.append(round(found[1], 6))
-        else:
-            lats.append(pd.NA)
-            lons.append(pd.NA)
-    out["위도"] = lats
-    out["경도"] = lons
-    return out
-
-
 def _mr_hp_gas_sites_for_map() -> tuple[list[dict], dict]:
-    """인허가 충전소·판매점. 조회 목록과 같은 업체를 지도 검색에 넣는다."""
+    """인허가 충전소·판매점. 탭을 열 때는 파일을 받지 않는다.
+
+    좌표는 「지금 갱신」이 저장한 위도·경도를 쓰고, 없으면 주소 근사 위치만 쓴다.
+    """
     info = {"hp_charger": 0, "hp_sale": 0, "skipped": 0}
     if not os.path.isfile(MR_HP_GAS_FILE):
         return [], info
@@ -3346,19 +3268,6 @@ def _mr_hp_gas_sites_for_map() -> tuple[list[dict], dict]:
             return [], info
     if df is None or df.empty:
         return [], info
-    have = 0
-    if "위도" in df.columns:
-        have = int(pd.to_numeric(df["위도"], errors="coerce").notna().sum())
-    if have < max(1, int(len(df) * 0.5)):
-        try:
-            index = _hp_gas_coord_index(_hp_gas_fetch_source())
-            if index:
-                df = _hp_gas_fill_missing_coords(df, index)
-                tmp = MR_HP_GAS_FILE + ".tmp"
-                df.to_csv(tmp, index=False, encoding="utf-8-sig")
-                os.replace(tmp, MR_HP_GAS_FILE)
-        except Exception:
-            pass
     points: list[dict] = []
     for _, r in df.iterrows():
         label = _s(r.get("대분류"))
