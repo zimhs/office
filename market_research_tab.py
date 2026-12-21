@@ -2191,6 +2191,252 @@ def _mr_loaded_panel(latest_update_str: str = "") -> None:
         st.exception(e)
 
 
+# 현장 지도 — 카카오맵 탭과 같은 V-World Leaflet. GPS는 이 페이지를 연 기기(아이패드).
+MR_LIVE_MAP_DEFAULT_LAT = 37.1995
+MR_LIVE_MAP_DEFAULT_LON = 126.8310
+MR_LIVE_MAP_EXPANDER = "📍 현장 지도 (아이패드 위치)"
+MR_VWORLD_BASE = "https://xdworld.vworld.kr/2d/Base/service/{z}/{x}/{y}.png"
+MR_VWORLD_SAT = "https://xdworld.vworld.kr/2d/Satellite/service/{z}/{x}/{y}.jpeg"
+MR_VWORLD_HYBRID = "https://xdworld.vworld.kr/2d/Hybrid/service/{z}/{x}/{y}.png"
+
+
+def _mr_live_map_html() -> str:
+    """아이패드(이 기기의 브라우저) GPS를 watchPosition으로 따라가는 지도 HTML."""
+    return f"""<!DOCTYPE html>
+<html><head>
+<meta charset="utf-8"/>
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no"/>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"/>
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<style>
+  html, body {{ margin:0; padding:0; height:100%; background:#f8fafc; font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif; }}
+  #bar {{ display:flex; flex-wrap:wrap; gap:6px; align-items:center; padding:8px 10px; background:#fff; border-bottom:1px solid #e2e8f0; }}
+  #bar button {{
+    border:0; border-radius:10px; padding:10px 12px; font-size:14px; font-weight:700;
+    min-height:44px; cursor:pointer; -webkit-tap-highlight-color:transparent;
+  }}
+  #start {{ background:#2563eb; color:#fff; }}
+  #start.on {{ background:#059669; }}
+  #follow, #base, #sat {{ background:#e2e8f0; color:#0f172a; }}
+  #follow.on, #base.on, #sat.on {{ background:#1e293b; color:#fff; }}
+  #status {{ font-size:12px; color:#334155; flex:1 1 180px; line-height:1.35; }}
+  #map {{ width:100%; height:620px; }}
+</style>
+</head>
+<body>
+<div id="bar">
+  <button id="start" type="button">아이패드 위치 따라가기</button>
+  <button id="follow" class="on" type="button">따라가기 ON</button>
+  <button id="base" class="on" type="button">일반</button>
+  <button id="sat" type="button">위성</button>
+  <span id="status">아이패드에서 파란 버튼을 누른 뒤 위치 권한을 허용하세요.</span>
+</div>
+<div id="map"></div>
+<script>
+(function () {{
+  var DEFAULT_LAT = {MR_LIVE_MAP_DEFAULT_LAT};
+  var DEFAULT_LON = {MR_LIVE_MAP_DEFAULT_LON};
+  var VWORLD_BASE = {json.dumps(MR_VWORLD_BASE)};
+  var VWORLD_SAT = {json.dumps(MR_VWORLD_SAT)};
+  var VWORLD_HYBRID = {json.dumps(MR_VWORLD_HYBRID)};
+  var map = L.map("map", {{ zoomControl: true }}).setView([DEFAULT_LAT, DEFAULT_LON], 12);
+  var baseLayer = L.tileLayer(VWORLD_BASE, {{ maxZoom: 19, attribution: "VWorld" }}).addTo(map);
+  var satLayer = L.tileLayer(VWORLD_SAT, {{ maxZoom: 19, attribution: "VWorld" }});
+  var hybLayer = L.tileLayer(VWORLD_HYBRID, {{ maxZoom: 19, attribution: "VWorld" }});
+  var marker = null;
+  var accCircle = null;
+  var follow = true;
+  var watchId = null;
+  var last = null;
+  var usingSat = false;
+
+  function setStatus(t) {{
+    var el = document.getElementById("status");
+    if (el) el.textContent = t;
+  }}
+  function geoFrom(win) {{
+    try {{
+      if (win && win.navigator && win.navigator.geolocation) return win.navigator.geolocation;
+    }} catch (e0) {{}}
+    return null;
+  }}
+  function getGeo() {{
+    return geoFrom(window.parent) || geoFrom(window);
+  }}
+  function updateMarker(lat, lon, acc) {{
+    var ll = [lat, lon];
+    if (!marker) {{
+      marker = L.circleMarker(ll, {{
+        radius: 9, color: "#ffffff", weight: 2,
+        fillColor: "#2563eb", fillOpacity: 1
+      }}).addTo(map);
+      marker.bindPopup("내 위치 (아이패드)");
+      accCircle = L.circle(ll, {{
+        radius: acc || 30, color: "#2563eb", weight: 1, fillOpacity: 0.12
+      }}).addTo(map);
+    }} else {{
+      marker.setLatLng(ll);
+      accCircle.setLatLng(ll);
+      accCircle.setRadius(Math.max(8, acc || 30));
+    }}
+    if (follow) {{
+      var z = Math.max(map.getZoom(), 16);
+      map.setView(ll, z, {{ animate: true }});
+    }}
+    setStatus("아이패드 · " + lat.toFixed(6) + ", " + lon.toFixed(6) + " · ±" + Math.round(acc || 0) + "m");
+  }}
+  function onPos(p) {{
+    if (!p || !p.coords) return;
+    var lat = p.coords.latitude;
+    var lon = p.coords.longitude;
+    var acc = p.coords.accuracy;
+    last = {{ lat: lat, lon: lon, acc: acc, t: Date.now() }};
+    try {{ window.parent.__mrGps = last; }} catch (e1) {{}}
+    updateMarker(lat, lon, acc);
+  }}
+  function onErr(err) {{
+    var code = err && err.code;
+    var msg = "위치 오류";
+    if (code === 1) msg = "위치 권한이 거부됨. 아이패드 설정 → 개인정보 보호 → 위치 서비스 → Safari 를 켜세요.";
+    else if (code === 2) msg = "위치를 찾을 수 없습니다. 야외·GPS가 켜져 있는지 확인하세요.";
+    else if (code === 3) msg = "위치 요청 시간 초과. 다시 눌러 주세요.";
+    setStatus(msg);
+  }}
+  function startWatch() {{
+    var geo = getGeo();
+    if (!geo) {{
+      setStatus("이 브라우저에서 위치를 쓸 수 없습니다. HTTPS(클라우드)로 아이패드에서 여세요.");
+      return;
+    }}
+    if (watchId != null) {{
+      try {{ geo.clearWatch(watchId); }} catch (e2) {{}}
+      watchId = null;
+    }}
+    setStatus("아이패드 위치 요청 중…");
+    document.getElementById("start").classList.add("on");
+    document.getElementById("start").textContent = "아이패드 위치 추적 중";
+    watchId = geo.watchPosition(onPos, onErr, {{
+      enableHighAccuracy: true,
+      maximumAge: 800,
+      timeout: 20000
+    }});
+  }}
+  function startParentWatch() {{
+    try {{
+      var geo = geoFrom(window.parent);
+      if (!geo) return false;
+      if (window.parent.__mrGpsWatch != null) {{
+        try {{ geo.clearWatch(window.parent.__mrGpsWatch); }} catch (e3) {{}}
+      }}
+      window.parent.__mrGpsWatch = geo.watchPosition(function (p) {{
+        if (!p || !p.coords) return;
+        window.parent.__mrGps = {{
+          lat: p.coords.latitude,
+          lon: p.coords.longitude,
+          acc: p.coords.accuracy,
+          t: Date.now()
+        }};
+      }}, function () {{}}, {{
+        enableHighAccuracy: true,
+        maximumAge: 800,
+        timeout: 20000
+      }});
+      return true;
+    }} catch (e4) {{
+      return false;
+    }}
+  }}
+  function placeParentStartBtn() {{
+    try {{
+      var pdoc = window.parent && window.parent.document;
+      if (!pdoc || pdoc.getElementById("mr-live-gps-start")) return;
+      var nodes = pdoc.querySelectorAll("summary, [data-testid='stExpander'] p, [data-testid='stExpander'] span, details summary");
+      var host = null;
+      for (var i = 0; i < nodes.length; i++) {{
+        if ((nodes[i].textContent || "").indexOf("현장 지도") !== -1) {{ host = nodes[i]; break; }}
+      }}
+      if (!host) return;
+      var btn = pdoc.createElement("button");
+      btn.id = "mr-live-gps-start";
+      btn.type = "button";
+      btn.textContent = "아이패드 위치 켜기";
+      btn.style.cssText = "margin-left:8px;padding:8px 12px;border-radius:8px;border:0;background:#2563eb;color:#fff;font-size:13px;font-weight:700;cursor:pointer;min-height:36px;";
+      btn.addEventListener("click", function (ev) {{
+        ev.preventDefault();
+        ev.stopPropagation();
+        startParentWatch();
+        startWatch();
+        btn.textContent = "아이패드 위치 추적 중";
+        btn.style.background = "#059669";
+      }}, true);
+      host.appendChild(btn);
+    }} catch (e5) {{}}
+  }}
+  function pullParentGps() {{
+    try {{
+      var g = window.parent && window.parent.__mrGps;
+      if (g && g.lat != null && (!last || (g.t && g.t > last.t))) {{
+        last = g;
+        updateMarker(g.lat, g.lon, g.acc);
+      }}
+    }} catch (e6) {{}}
+  }}
+  document.getElementById("start").addEventListener("click", function () {{
+    startParentWatch();
+    startWatch();
+  }});
+  document.getElementById("follow").addEventListener("click", function () {{
+    follow = !follow;
+    this.classList.toggle("on", follow);
+    this.textContent = follow ? "따라가기 ON" : "따라가기 OFF";
+    if (follow && last) updateMarker(last.lat, last.lon, last.acc);
+  }});
+  function setSat(on) {{
+    usingSat = on;
+    document.getElementById("sat").classList.toggle("on", on);
+    document.getElementById("base").classList.toggle("on", !on);
+    if (on) {{
+      if (map.hasLayer(baseLayer)) map.removeLayer(baseLayer);
+      satLayer.addTo(map);
+      hybLayer.addTo(map);
+    }} else {{
+      if (map.hasLayer(satLayer)) map.removeLayer(satLayer);
+      if (map.hasLayer(hybLayer)) map.removeLayer(hybLayer);
+      baseLayer.addTo(map);
+    }}
+  }}
+  document.getElementById("base").addEventListener("click", function () {{ setSat(false); }});
+  document.getElementById("sat").addEventListener("click", function () {{ setSat(true); }});
+  placeParentStartBtn();
+  setInterval(pullParentGps, 400);
+  window.addEventListener("pagehide", function () {{
+    try {{
+      var b = window.parent.document.getElementById("mr-live-gps-start");
+      if (b && b.parentNode) b.parentNode.removeChild(b);
+    }} catch (e7) {{}}
+  }});
+}})();
+</script>
+</body></html>"""
+
+
+def _mr_render_live_map_section() -> None:
+    """시장조사 전용 현장 지도. 다른 탭 HTML·상태와 공유하지 않음."""
+    with st.expander(MR_LIVE_MAP_EXPANDER, expanded=_mr_is_touch_ui()):
+        st.caption(
+            "위치는 **이 화면을 연 아이패드(또는 휴대폰) GPS**입니다. "
+            "사무실 PC·맥 위치가 아닙니다. 아이패드에서 클라우드 주소를 연 뒤 "
+            "**아이패드 위치 따라가기**를 누르고 위치 권한을 허용하세요. "
+            "이동할 때마다 파란 점이 갱신됩니다. HTTPS에서만 동작합니다."
+        )
+        try:
+            import streamlit.components.v1 as components
+
+            components.html(_mr_live_map_html(), height=720, scrolling=False)
+        except Exception as e:
+            st.error(f"현장 지도를 불러오지 못했습니다: {e}")
+
+
 def render_market_research_tab(latest_update_str: str = "") -> None:
     """시장조사 탭 UI."""
     st.markdown(
@@ -2198,6 +2444,7 @@ def render_market_research_tab(latest_update_str: str = "") -> None:
         unsafe_allow_html=True,
     )
     st.caption("엑셀·직접입력 후 아래에서 검색하고 **적용**을 누르세요.")
+    _mr_render_live_map_section()
 
     with st.expander("📁 엑셀 업로드", expanded=False):
         st.caption(
