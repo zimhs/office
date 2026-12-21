@@ -32,6 +32,13 @@ class MarketResearchIpadSelectTest(unittest.TestCase):
         self.assertIn('key="mr_w_region"', src)
         self.assertIn('key="mr_apply_btn"', src)
 
+    def test_live_map_expander_exists_for_ipad(self):
+        with open(self.mr.__file__, encoding="utf-8") as f:
+            src = f.read()
+        self.assertIn("현장 지도 (아이패드 위치)", src)
+        self.assertIn("_mr_render_live_map_section()", src)
+        self.assertIn("watchPosition", src)
+
 
 if __name__ == "__main__":
     unittest.main()
