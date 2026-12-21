@@ -2135,7 +2135,7 @@ def _mr_filter_and_results_body(
     with cap_c:
         st.caption(
             f"검색 결과 **{n_view:,}**건 · 화면에 {min(n_view, limit):,}건 표시 · "
-            "업체 **행을 클릭**하면 아래에 지도가 열립니다"
+            "**지도로 볼 업체**에서 이름을 고르면 아래에 지도가 열립니다"
         )
         if n_view > limit and limit < _MR_DISPLAY_LIMIT_MAX:
             if st.button(
@@ -3006,15 +3006,8 @@ def _mr_map_site_from_record(rec) -> dict | None:
     return p
 
 
-def _mr_render_picked_map(shown: pd.DataFrame, event) -> None:
-    """표에서 고른 업체를 바로 아래 지도에 표시."""
-    rows = _mr_dataframe_selected_rows(event)
-    if not rows or shown is None or getattr(shown, "empty", True):
-        return
-    try:
-        rec = shown.iloc[int(rows[0])]
-    except Exception:
-        return
+def _mr_render_site_map(rec) -> None:
+    """한 업체 레코드를 바로 아래 지도에 표시."""
     site = _mr_map_site_from_record(rec)
     if not site or site.get("lat") is None:
         st.info("이 업체는 주소가 없어 지도에 표시하지 못했습니다.")
@@ -3036,23 +3029,85 @@ def _mr_render_picked_map(shown: pd.DataFrame, event) -> None:
         st.error(f"선택 위치를 지도에 표시하지 못했습니다: {e}")
 
 
+def _mr_render_picked_map(shown: pd.DataFrame, event) -> None:
+    """표에서 고른 업체를 바로 아래 지도에 표시."""
+    rows = _mr_dataframe_selected_rows(event)
+    if not rows or shown is None or getattr(shown, "empty", True):
+        return
+    try:
+        rec = shown.iloc[int(rows[0])]
+    except Exception:
+        return
+    _mr_render_site_map(rec)
+
+
 def _mr_pickable_company_table(
     shown: pd.DataFrame, *, key: str, height: int = 480
 ) -> None:
-    """업체 목록. 행 클릭 → 아래 지도."""
+    """업체 선택(셀렉트) 또는 표 행 클릭 → 아래 지도.
+
+    Streamlit 표 셀 클릭은 브라우저·fragment에서 종종 무시되므로
+    업체 선택칸을 기본 동작으로 둔다.
+    """
     if shown is None or getattr(shown, "empty", True):
         st.dataframe(shown, width="stretch", hide_index=True, height=height)
         return
+    work = shown.reset_index(drop=True)
+    n = len(work)
+    none_opt = ""
+    sel_key = key + "_co"
+
+    def _fmt(x: str) -> str:
+        if x == none_opt:
+            return "업체를 선택하면 아래에 지도가 열립니다"
+        try:
+            i = int(x)
+            r = work.iloc[i]
+            name = _s(r.get("업체명"))
+            addr = _s(r.get("주소"))
+            return f"{name}  ·  {addr}" if addr else name
+        except Exception:
+            return str(x)
+
+    opts = [none_opt] + [str(i) for i in range(n)]
+    picked = st.selectbox(
+        "지도로 볼 업체",
+        options=opts,
+        format_func=_fmt,
+        key=sel_key,
+        help="업체명을 고르면 아래에 위치가 표시됩니다. 표 왼쪽 선택칸을 눌러도 됩니다.",
+    )
+
+    def _on_tbl_select() -> None:
+        rows = _mr_dataframe_selected_rows(st.session_state.get(key))
+        if not rows:
+            return
+        try:
+            st.session_state[sel_key] = str(int(rows[0]))
+        except Exception:
+            pass
+
     event = st.dataframe(
-        shown,
+        work,
         width="stretch",
         hide_index=True,
         height=height,
-        on_select="rerun",
+        on_select=_on_tbl_select,
         selection_mode="single-row",
         key=key,
     )
-    _mr_render_picked_map(shown, event)
+    idx = None
+    if picked not in (None, none_opt):
+        try:
+            idx = int(picked)
+        except (TypeError, ValueError):
+            idx = None
+    if idx is None:
+        rows = _mr_dataframe_selected_rows(event)
+        if rows:
+            idx = int(rows[0])
+    if idx is not None and 0 <= idx < n:
+        _mr_render_site_map(work.iloc[idx])
 
 
 def _mr_live_map_html(sites: list | None = None, focus=None) -> str:
