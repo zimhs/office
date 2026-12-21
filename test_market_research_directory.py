@@ -182,7 +182,43 @@ class MarketResearchDirectoryTest(unittest.TestCase):
         self.assertIn('"대분류"', src)
         self.assertLess(src.index('key="mr_w_cat"'), src.index('key="mr_w_region"'))
         self.assertIn("hp_gas_directory.csv", src)
+        self.assertIn('key="mr_hp_gas_refresh"', src)
         self.assertIn("대분류 → 지역 → 산업단지 → 공급사 순으로 고른 뒤 **적용**을 누르세요.", src)
+
+    def test_hp_gas_refresh_keeps_open_industrial_and_sales(self):
+        import os
+        import tempfile
+
+        raw = (
+            "사업장명,상세영업상태명,업태구분명,제조구분명,도로명주소,지번주소,인허가일자\n"
+            "한국산업가스,영업중,제조,충전,경기도 화성시 팔탄면 1,경기도 화성시 팔탄면 1,2020-01-02\n"
+            "서울CNG충전소,영업중,제조,충전,서울특별시 은평구 수색로 1,,2019-01-01\n"
+            "극동도시가스,영업중,제조,충전,서울특별시 강남구 테헤란로 1,,2018-01-01\n"
+            "안산소방서,영업중,제조,충전,경기도 안산시 단원구 1,,2017-01-01\n"
+            "한미가스,영업중,판매,일반,경기도 안성시 안성맞춤대로 1226,,2016-01-01\n"
+            "폐업가스,폐업,판매,일반,경기도 화성시 2,,2015-01-01\n"
+        ).encode("cp949")
+        frame = mr._hp_gas_directory_from_source(raw)
+        self.assertEqual(list(frame["대분류"]), ["충전소", "판매점"])
+        self.assertEqual(list(frame["사업장명"]), ["한국산업가스", "한미가스"])
+        self.assertEqual(frame.iloc[0]["시도"], "경기도")
+        self.assertEqual(frame.iloc[0]["시군구"], "화성시")
+        with tempfile.TemporaryDirectory() as tmp:
+            old_file = mr.MR_HP_GAS_FILE
+            old_meta = mr.MR_HP_GAS_META
+            old_dir = mr.MR_CACHE_DIR
+            try:
+                mr.MR_CACHE_DIR = tmp
+                mr.MR_HP_GAS_FILE = os.path.join(tmp, "hp_gas_directory.csv")
+                mr.MR_HP_GAS_META = os.path.join(tmp, "hp_gas_directory.meta.json")
+                info = mr.refresh_hp_gas_directory(fetch=lambda: raw)
+            finally:
+                mr.MR_CACHE_DIR = old_dir
+                mr.MR_HP_GAS_FILE = old_file
+                mr.MR_HP_GAS_META = old_meta
+        self.assertEqual(info["충전소"], 1)
+        self.assertEqual(info["판매점"], 1)
+        self.assertEqual(info["전체"], 2)
 
 
 if __name__ == "__main__":

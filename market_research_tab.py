@@ -1,6 +1,7 @@
 """시장조사 탭 — Drive「Desktop/업무/시장조사」자료를 지역·산업단지·공급사로 정리해 조회."""
 from __future__ import annotations
 
+import http.cookiejar
 import io
 import json
 import math
@@ -32,6 +33,49 @@ except Exception:  # pragma: no cover
 
 MR_CACHE_DIR = os.path.join("uploaded_cache", "market_research")
 MR_HP_GAS_FILE = os.path.join(MR_CACHE_DIR, "hp_gas_directory.csv")
+MR_HP_GAS_META = os.path.join(MR_CACHE_DIR, "hp_gas_directory.meta.json")
+MR_HP_GAS_INFO_URL = "https://file.localdata.go.kr/file/high_pressure_gas/info"
+MR_HP_GAS_DOWNLOAD_URL = "https://file.localdata.go.kr/file/download/high_pressure_gas/info"
+_HP_GAS_VEHICLE = (
+    "CNG",
+    "LPG",
+    "LNG",
+    "수소",
+    "천연가스",
+    "도시가스",
+    "한국가스공사",
+    "충전소",
+    "주유",
+    "소방",
+    "119",
+    "바이오가스",
+    "엘피지",
+    "에너지",
+)
+_HP_GAS_INDUSTRIAL = ("가스", "산소", "질소", "탄산", "알곤", "아르곤", "헬륨", "헬리움")
+_HP_GAS_SIDO = (
+    "서울특별시",
+    "부산광역시",
+    "대구광역시",
+    "인천광역시",
+    "광주광역시",
+    "대전광역시",
+    "울산광역시",
+    "세종특별자치시",
+    "경기도",
+    "강원특별자치도",
+    "강원도",
+    "충청북도",
+    "충청남도",
+    "전북특별자치도",
+    "전라북도",
+    "전라남도",
+    "전남광주통합특별시",
+    "경상북도",
+    "경상남도",
+    "제주특별자치도",
+    "제주도",
+)
 MR_CATEGORIES = ("전체", "시장조사", "충전소", "판매점")
 MR_DIRECTORY_CATS = frozenset({"충전소", "판매점"})
 MR_MANUAL_FILE = os.path.join(MR_CACHE_DIR, "manual_entries.json")
@@ -663,6 +707,165 @@ def load_hp_gas_directory_records() -> list[dict]:
         )
         records.append(rec)
     return records
+
+
+def _hp_gas_vehicle_name(name: str) -> bool:
+    text = str(name or "").upper()
+    return any(word.upper() in text for word in _HP_GAS_VEHICLE)
+
+
+def _hp_gas_industrial_name(name: str) -> bool:
+    text = str(name or "")
+    return any(word in text for word in _HP_GAS_INDUSTRIAL)
+
+
+def _hp_gas_split_addr(addr: str) -> tuple[str, str]:
+    text = str(addr or "").strip()
+    sido = ""
+    for name in _HP_GAS_SIDO:
+        if text.startswith(name):
+            sido = name
+            break
+    rest = text[len(sido) :].strip() if sido else text
+    sigungu = rest.split()[0] if rest else ""
+    if sigungu and not sigungu.endswith(("시", "군", "구")):
+        sigungu = ""
+    return sido, sigungu
+
+
+def _hp_gas_directory_from_source(raw: bytes) -> pd.DataFrame:
+    """전국 고압가스업 CSV에서 영업중 산업용 충전소·판매점만 남긴다."""
+    if not raw or raw.lstrip()[:1] == b"<":
+        raise ValueError("고압가스업 원본 파일을 받지 못했습니다.")
+    frame = None
+    for enc in ("cp949", "utf-8-sig", "utf-8"):
+        try:
+            frame = pd.read_csv(io.BytesIO(raw), encoding=enc)
+            break
+        except Exception:
+            frame = None
+    if frame is None or frame.empty:
+        raise ValueError("고압가스업 원본을 읽지 못했습니다.")
+    cols = {str(c).strip(): c for c in frame.columns}
+    def col(*names):
+        for name in names:
+            if name in cols:
+                return cols[name]
+        return None
+    name_c = col("사업장명")
+    status_c = col("상세영업상태명", "영업상태명", "영업상태")
+    biz_c = col("업태구분명", "업태")
+    make_c = col("제조구분명", "제조구분")
+    road_c = col("도로명주소")
+    lot_c = col("지번주소")
+    date_c = col("인허가일자")
+    if not name_c or not status_c:
+        raise ValueError("고압가스업 원본 열이 바뀌었습니다.")
+    rows = []
+    seen = set()
+    for _, r in frame.iterrows():
+        status = _s(r.get(status_c))
+        if status not in {"영업중", "영업/정상"}:
+            continue
+        name = _s(r.get(name_c))
+        if len(name) < 2 or _hp_gas_vehicle_name(name):
+            continue
+        biz = _s(r.get(biz_c)) if biz_c else ""
+        make = _s(r.get(make_c)) if make_c else ""
+        if make == "충전" and _hp_gas_industrial_name(name):
+            kind = "충전소"
+        elif biz == "판매":
+            kind = "판매점"
+        else:
+            continue
+        road = _s(r.get(road_c)) if road_c else ""
+        lot = _s(r.get(lot_c)) if lot_c else ""
+        key = (name, road, lot)
+        if key in seen:
+            continue
+        seen.add(key)
+        sido, sigungu = _hp_gas_split_addr(road or lot)
+        rows.append(
+            {
+                "대분류": kind,
+                "사업장명": name,
+                "도로명주소": road,
+                "지번주소": lot,
+                "시도": sido,
+                "시군구": sigungu,
+                "업태": biz,
+                "제조구분": make,
+                "영업상태": "영업중",
+                "인허가일자": _s(r.get(date_c)) if date_c else "",
+            }
+        )
+    out = pd.DataFrame(rows)
+    if out.empty:
+        return out
+    out["_ord"] = out["대분류"].map({"충전소": 0, "판매점": 1}).fillna(2)
+    out = out.sort_values(["_ord", "사업장명"], kind="mergesort").drop(columns=["_ord"])
+    return out.reset_index(drop=True)
+
+
+def _hp_gas_ssl_context():
+    import ssl
+
+    try:
+        import certifi
+
+        return ssl.create_default_context(cafile=certifi.where())
+    except Exception:
+        return ssl.create_default_context()
+
+
+def _hp_gas_fetch_source(timeout: int = 60) -> bytes:
+    """지방행정 인허가 파일. 안내 페이지 쿠키를 받은 뒤 전국 CSV를 받는다."""
+    jar = http.cookiejar.CookieJar()
+    opener = urllib.request.build_opener(
+        urllib.request.HTTPSHandler(context=_hp_gas_ssl_context()),
+        urllib.request.HTTPCookieProcessor(jar),
+    )
+    headers = {
+        "User-Agent": "Mozilla/5.0",
+        "Referer": MR_HP_GAS_INFO_URL,
+    }
+    opener.open(urllib.request.Request(MR_HP_GAS_INFO_URL, headers=headers), timeout=timeout).read(64)
+    with opener.open(
+        urllib.request.Request(MR_HP_GAS_DOWNLOAD_URL, headers=headers), timeout=timeout
+    ) as resp:
+        return resp.read()
+
+
+def refresh_hp_gas_directory(fetch=None) -> dict:
+    """충전소·판매점 목록을 공공 원본으로 다시 쓴다."""
+    raw = (fetch or _hp_gas_fetch_source)()
+    frame = _hp_gas_directory_from_source(raw)
+    if frame.empty:
+        raise ValueError("영업중인 충전소·판매점이 없습니다. 기존 목록은 그대로 둡니다.")
+    os.makedirs(MR_CACHE_DIR, exist_ok=True)
+    tmp = MR_HP_GAS_FILE + ".tmp"
+    frame.to_csv(tmp, index=False, encoding="utf-8-sig")
+    os.replace(tmp, MR_HP_GAS_FILE)
+    info = {
+        "updated_at": datetime.now().astimezone().strftime("%Y-%m-%d %H:%M"),
+        "충전소": int((frame["대분류"] == "충전소").sum()),
+        "판매점": int((frame["대분류"] == "판매점").sum()),
+        "전체": int(len(frame)),
+    }
+    with open(MR_HP_GAS_META, "w", encoding="utf-8") as f:
+        json.dump(info, f, ensure_ascii=False, indent=2)
+    return info
+
+
+def _hp_gas_meta() -> dict:
+    if not os.path.isfile(MR_HP_GAS_META):
+        return {}
+    try:
+        with open(MR_HP_GAS_META, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
 
 
 def _attach_complex(rec: dict, *, explicit: str = "") -> dict:
@@ -2331,6 +2534,26 @@ def _mr_loaded_panel(latest_update_str: str = "") -> None:
         + (f" · 병합 업체 {n_merged_rows:,}곳" if n_merged_rows else "")
         + " · 대분류에서 시장조사/충전소/판매점을 고르면 지역·산업단지·검색이 따라갑니다."
     )
+    meta = _hp_gas_meta()
+    if meta.get("updated_at"):
+        st.caption(
+            f"충전소·판매점 원본 갱신 {meta.get('updated_at')} · "
+            f"충전소 {int(meta.get('충전소') or 0):,} · 판매점 {int(meta.get('판매점') or 0):,}"
+        )
+    if st.button("충전소·판매점 지금 갱신", key="mr_hp_gas_refresh"):
+        try:
+            with st.spinner("행정안전부 고압가스 인허가를 받는 중…"):
+                info = refresh_hp_gas_directory()
+            _invalidate_mr_loaded()
+            st.session_state["mr_hp_gas_flash"] = (
+                f"충전소 {info['충전소']:,} · 판매점 {info['판매점']:,}곳으로 갱신했습니다."
+            )
+            st.rerun(scope="fragment")
+        except Exception as e:
+            st.error(f"충전소·판매점 갱신 실패: {e}")
+    flash = st.session_state.pop("mr_hp_gas_flash", "")
+    if flash:
+        st.success(flash)
     regions = sorted(
         [r for r in df["지역"].dropna().unique().tolist() if r],
         key=lambda x: (x == "미분류", x),
