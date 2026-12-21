@@ -258,6 +258,67 @@ class MarketResearchLiveMapTest(unittest.TestCase):
         self.assertIn('p.how === "approx"', html)
         self.assertIn("#94a3b8", html)
         self.assertIn("#ea580c", html)
+        self.assertIn("#7c3aed", html)
+        self.assertIn('p.kind === "direct"', html)
+        self.assertIn("직거래(카카오맵)", html)
+        self.assertIn("p.kind !== \"direct\"", html)
+
+    def test_direct_clients_are_jiknap_only(self):
+        import pandas as pd
+
+        ind = pd.DataFrame(
+            [
+                {"거래처": "경민산업", "분류": "직납처", "영업담당자": "김혁수"},
+                {"거래처": "대승산업가스", "분류": "대납처", "영업담당자": "김혁수"},
+                {"거래처": "가스텍", "분류": "충전소(대납)", "영업담당자": "김명현"},
+                {"거래처": "끝난곳", "분류": "거래종료", "영업담당자": "김혁수"},
+            ]
+        )
+        addr = pd.DataFrame(
+            [
+                {"거래처": "경민산업", "주소": "경기도 안성시 대덕면 모산로 243"},
+            ]
+        )
+        with patch.object(self.mr, "_mr_read_csv_df", side_effect=[ind, addr]):
+            rows = self.mr._mr_direct_client_rows()
+        self.assertEqual([r["name"] for r in rows], ["경민산업"])
+        self.assertEqual(rows[0]["staff"], "김혁수")
+        self.assertIn("안성시", rows[0]["addr"])
+
+    def test_direct_sites_use_cache_not_city_hall(self):
+        rows = [{"name": "경민산업", "addr": "경기도 안성시 대덕면 모산로 243", "staff": "김혁수"}]
+        cache = {
+            "경민산업||경기도 안성시 대덕면 모산로 243": {
+                "lat": 37.2345,
+                "lon": 127.1111,
+            }
+        }
+        with patch.object(self.mr, "_mr_direct_client_rows", return_value=rows):
+            with patch.object(self.mr, "_mr_load_geocode_cache", return_value=cache):
+                pts, info = self.mr._mr_direct_sites_for_map()
+        self.assertEqual(info["shown"], 1)
+        self.assertEqual(pts[0]["kind"], "direct")
+        self.assertAlmostEqual(pts[0]["lat"], 37.2345, places=3)
+        self.assertGreater(abs(pts[0]["lat"] - 37.008), 0.02)
+
+    def test_html_direct_popup_and_color(self):
+        html = self.mr._mr_live_map_html(
+            [
+                {
+                    "lat": 37.01,
+                    "lon": 127.24,
+                    "name": "경민산업",
+                    "addr": "안성시 대덕면",
+                    "sup": "김혁수",
+                    "kind": "direct",
+                    "how": "cache",
+                    "extra": {"담당자": "김혁수", "출처": "직거래(카카오맵)"},
+                }
+            ]
+        )
+        self.assertIn("경민산업", html)
+        self.assertIn("직거래", html)
+        self.assertIn("#7c3aed", html)
 
     def test_tab_wires_section_only_in_market_research(self):
         with open(self.mr.__file__, encoding="utf-8") as f:
