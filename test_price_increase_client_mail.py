@@ -766,6 +766,81 @@ def test_update_hold_mail_replaces_same_row():
     assert update_hold_mail("없는id", {"subject": "x"}, path) is None
 
 
+def test_hold_extra_files_survive_resave_and_reopen():
+    """수정 중 붙인 첨부는 다시 임시저장한 뒤에도 같은 메일에 남는다."""
+    import os
+    import tempfile
+    from unittest import mock
+
+    import price_increase_tab as m
+
+    folder = tempfile.mkdtemp()
+    path = os.path.join(folder, "hold_mail.json")
+    first, updated = m.save_compose_hold(
+        subject="[신일가스] 첨부",
+        body="본문",
+        to="a@hanmail.net",
+        client="엠제이쿼츠",
+        extra_files=[("견적서.pdf", b"%PDF-keep")],
+        path=path,
+    )
+    assert updated is False
+    assert m.load_hold_extra_files(first, path) == [("견적서.pdf", b"%PDF-keep")]
+
+    again, updated = m.save_compose_hold(
+        edit_id=first["id"],
+        subject="[신일가스] 첨부 수정",
+        body="고친 본문",
+        to="a@hanmail.net",
+        client="엠제이쿼츠",
+        extra_files=m.load_hold_extra_files(first, path),
+        path=path,
+    )
+    assert updated is True
+    assert again["id"] == first["id"]
+    assert m.load_hold_extra_files(again, path) == [("견적서.pdf", b"%PDF-keep")]
+
+    kept_only, updated = m.save_compose_hold(
+        edit_id=first["id"],
+        subject="[신일가스] 첨부 유지",
+        body="본문만 고침",
+        to="a@hanmail.net",
+        client="엠제이쿼츠",
+        path=path,
+    )
+    assert updated is True
+    assert m.load_hold_extra_files(kept_only, path) == [("견적서.pdf", b"%PDF-keep")]
+
+    ss = {
+        "pi_hold_extra_kept": [{"name": "견적서.pdf", "data": b"%PDF-keep"}],
+        "pi_mail_extra_files": [],
+    }
+    with mock.patch.object(m.st, "session_state", ss):
+        assert m._pi_compose_extra_attachments() == [("견적서.pdf", b"%PDF-keep")]
+
+    live = os.path.join(folder, "compose_live.json")
+    ss = {
+        "pi_hold_edit_pending": {
+            "id": first["id"],
+            "subject": "[신일가스] 첨부 유지",
+            "body": "본문만 고침",
+            "to": "a@hanmail.net",
+            "client": "엠제이쿼츠",
+            "attach_letter": False,
+            "extra_files": kept_only.get("extra_files"),
+        }
+    }
+    with (
+        mock.patch.object(m, "PI_COMPOSE_LIVE", live),
+        mock.patch.object(m.st, "session_state", ss),
+        mock.patch.object(m, "load_hold_extra_files", return_value=[("견적서.pdf", b"%PDF-keep")]),
+    ):
+        m._consume_hold_edit_open()
+    assert ss["pi_hold_extra_kept"] == [{"name": "견적서.pdf", "data": b"%PDF-keep"}]
+    assert m.delete_hold_mail(first["id"], path) is True
+    assert m.load_hold_extra_files(kept_only, path) == []
+
+
 def test_rehydrate_keeps_price_increase_subject_after_restart():
     import os
     import tempfile

@@ -44,6 +44,7 @@ PI_TEMPLATE = os.path.join(PI_DIR, "공문양식.xlsx")
 PI_DRAFTS = os.path.join(PI_DIR, "drafts")
 PI_SENT_LOG = os.path.join(PI_DRAFTS, "sent_log.jsonl")
 PI_HOLD_MAIL = os.path.join(PI_DRAFTS, "hold_mail.json")
+PI_HOLD_FILES = os.path.join(PI_DRAFTS, "hold_files")
 PI_COMPOSE_LIVE = os.path.join(PI_DRAFTS, "compose_live.json")
 PI_UI_BUILD = "2026-09-14 · 단가표안정"
 PI_FONTS_DIR = os.path.join(PI_DIR, "fonts")
@@ -3243,6 +3244,10 @@ def update_hold_mail(hold_id: str, changes: dict, path: str | None = None) -> di
         found["attach_letter"] = bool(changes.get("attach_letter"))
     if "letter_kwargs" in changes and isinstance(changes.get("letter_kwargs"), dict):
         found["letter_kwargs"] = dict(changes.get("letter_kwargs") or {})
+    if "extra_files" in changes and isinstance(changes.get("extra_files"), list):
+        found["extra_files"] = [
+            dict(one) for one in changes.get("extra_files") or [] if isinstance(one, dict)
+        ]
     found["id"] = target
     found["ts"] = datetime.now().isoformat(timespec="microseconds")
     return append_hold_mail(found, path)
@@ -3258,7 +3263,100 @@ def delete_hold_mail(hold_id: str, path: str | None = None) -> bool:
     if len(remain) == len(rows):
         return False
     save_hold_mail(remain, path)
+    _delete_hold_extra_files(target, path)
     return True
+
+
+def _hold_files_root(path: str | None = None) -> str:
+    """임시저장 첨부 폴더. 시험에서는 임시저장 파일 옆에 둔다."""
+    if path:
+        return os.path.join(os.path.dirname(os.path.abspath(path)), "hold_files")
+    return PI_HOLD_FILES
+
+
+def _hold_files_dir(hold_id: str, path: str | None = None) -> str:
+    safe = re.sub(r"[^0-9A-Za-z_-]", "_", str(hold_id or "").strip()) or "hold"
+    return os.path.join(_hold_files_root(path), safe)
+
+
+def _safe_hold_attach_name(name: str) -> str:
+    base = os.path.basename(str(name or "").replace("\\", "/")).strip() or "attachment.bin"
+    return base[:180]
+
+
+def _delete_hold_extra_files(hold_id: str, path: str | None = None) -> None:
+    folder = _hold_files_dir(hold_id, path)
+    if not os.path.isdir(folder):
+        return
+    for name in os.listdir(folder):
+        one = os.path.join(folder, name)
+        try:
+            if os.path.isfile(one):
+                os.remove(one)
+        except OSError:
+            continue
+    try:
+        os.rmdir(folder)
+    except OSError:
+        return
+
+
+def write_hold_extra_files(
+    hold_id: str,
+    files: list[tuple[str, bytes]],
+    path: str | None = None,
+) -> list[dict]:
+    """임시저장 추가 첨부를 파일로 남긴다. 같은 메일의 이전 첨부는 이 목록으로 바꾼다."""
+    target = str(hold_id or "").strip()
+    if not target:
+        return []
+    _delete_hold_extra_files(target, path)
+    folder = _hold_files_dir(target, path)
+    os.makedirs(folder, exist_ok=True)
+    meta: list[dict] = []
+    for idx, (name, data) in enumerate(files or []):
+        raw = bytes(data or b"")
+        if not raw:
+            continue
+        shown = _safe_hold_attach_name(name)
+        stored = f"{idx}_{shown}"
+        dest = os.path.join(folder, stored)
+        with open(dest, "wb") as f:
+            f.write(raw)
+        meta.append({"name": shown, "stored": stored})
+    if not meta:
+        _delete_hold_extra_files(target, path)
+    return meta
+
+
+def load_hold_extra_files(row: dict | None, path: str | None = None) -> list[tuple[str, bytes]]:
+    """임시저장에 남겨 둔 추가 첨부. 파일이 없으면 그 줄은 건너뛴다."""
+    if not isinstance(row, dict):
+        return []
+    hold_id = str(row.get("id") or "").strip()
+    meta = row.get("extra_files")
+    if not hold_id or not isinstance(meta, list):
+        return []
+    folder = _hold_files_dir(hold_id, path)
+    out: list[tuple[str, bytes]] = []
+    for one in meta:
+        if not isinstance(one, dict):
+            continue
+        stored = os.path.basename(str(one.get("stored") or ""))
+        shown = _safe_hold_attach_name(str(one.get("name") or stored))
+        if not stored:
+            continue
+        dest = os.path.join(folder, stored)
+        if not os.path.isfile(dest):
+            continue
+        try:
+            with open(dest, "rb") as f:
+                data = f.read()
+        except OSError:
+            continue
+        if data:
+            out.append((shown, data))
+    return out
 
 
 def resolve_hold_client(
@@ -3297,6 +3395,7 @@ def save_compose_hold(
     pdf_name: str = "",
     letter_kwargs: dict | None = None,
     picked: list[str] | None = None,
+    extra_files: list[tuple[str, bytes]] | None = None,
     path: str | None = None,
 ) -> tuple[dict, bool]:
     """처음이면 새 임시저장, 수정 중이면 그 메일을 덮어쓴다."""
@@ -3321,8 +3420,14 @@ def save_compose_hold(
     if target:
         saved = update_hold_mail(target, fields, path)
         if saved is not None:
+            if extra_files is not None:
+                meta = write_hold_extra_files(str(saved.get("id") or target), extra_files, path)
+                saved = update_hold_mail(str(saved.get("id") or target), {"extra_files": meta}, path) or saved
             return saved, True
     saved = append_hold_mail({**fields, "send": True}, path)
+    if extra_files:
+        meta = write_hold_extra_files(str(saved.get("id") or ""), extra_files, path)
+        saved = update_hold_mail(str(saved.get("id") or ""), {"extra_files": meta}, path) or saved
     return saved, False
 
 
@@ -3367,6 +3472,7 @@ def _pi_commit_hold_from_screen(path: str | None = None) -> None:
         pdf_name=str(pack.get("pdf_name") or draft.get("pdf_name") or "공문.pdf"),
         letter_kwargs=letter_kwargs if isinstance(letter_kwargs, dict) else {},
         picked=picked_now,
+        extra_files=_pi_compose_extra_attachments(),
         path=path,
     )
     if updated:
@@ -4614,6 +4720,8 @@ def _pi_apply_fresh_mail() -> None:
     st.session_state.pop("pi_hold_editing_id", None)
     st.session_state.pop("pi_hold_title_freeform", None)
     st.session_state.pop("pi_hold_letter_body_pending", None)
+    st.session_state.pop("pi_hold_extra_kept", None)
+    st.session_state.pop("pi_mail_extra_files", None)
     st.session_state["pi_single_clients"] = []
     st.session_state["pi_single_client"] = ""
     draft = dict(st.session_state.get("pi_mail_draft") or {})
@@ -4812,6 +4920,10 @@ def _consume_hold_edit_open() -> None:
     st.session_state.pop("pi_hold_show", None)
     st.session_state["pi_hold_open_mail_tab"] = True
     st.session_state["pi_hold_edit_flash"] = hold_mail_label({**draft, "subject": subject or "(제목 없음)"})
+    st.session_state["pi_hold_extra_kept"] = [
+        {"name": name, "data": data} for name, data in load_hold_extra_files(pending)
+    ]
+    st.session_state.pop("pi_mail_extra_files", None)
     save_compose_live(draft)
 
 
@@ -5149,6 +5261,7 @@ def _render_pi_hold_mail(smtp_cfg: dict) -> None:
                     body=str(one.get("body") or ""),
                     attachment_bytes=pdf_bytes,
                     attachment_name=pdf_name if pdf_bytes else "",
+                    extra_attachments=load_hold_extra_files(one),
                     cc=cc_for_plain_mail(str(one.get("cc") or ""), attach_letter=attach_letter),
                 )
         except Exception as e:
@@ -6985,16 +7098,60 @@ def _open_letter_preview_dialog(
     _pi_letter_preview_dialog()
 
 
+def _pi_kept_extra_files() -> list[tuple[str, bytes]]:
+    """수정으로 다시 연 임시저장에 남아 있는 추가 첨부."""
+    kept = st.session_state.get("pi_hold_extra_kept")
+    if not isinstance(kept, list):
+        return []
+    out: list[tuple[str, bytes]] = []
+    for one in kept:
+        if not isinstance(one, dict):
+            continue
+        name = _safe_hold_attach_name(str(one.get("name") or ""))
+        data = one.get("data")
+        if isinstance(data, (bytes, bytearray)) and data:
+            out.append((name, bytes(data)))
+    return out
+
+
+def _pi_compose_extra_attachments() -> list[tuple[str, bytes]]:
+    """지금 작성 화면의 추가 첨부. 다시 연 파일과 새로 고른 파일을 합친다."""
+    kept = _pi_kept_extra_files()
+    uploaded = _uploaded_mail_attachments(st.session_state.get("pi_mail_extra_files"))
+    seen = {name for name, _ in uploaded}
+    merged = [(name, data) for name, data in kept if name not in seen]
+    merged.extend(uploaded)
+    return merged
+
+
 def _render_mail_attachments(*, pdf_name: str, pdf_bytes: Any) -> list[tuple[str, bytes]]:
     """공문 PDF + 사용자가 고른 추가 첨부. 발송용 (이름, bytes) 목록을 반환."""
     if pdf_bytes:
         st.caption(f"첨부 PDF: `{pdf_name}` · 준비됨 ({len(pdf_bytes):,} bytes)")
+    kept = list(st.session_state.get("pi_hold_extra_kept") or [])
+    if kept:
+        st.caption("임시저장에 남아 있는 첨부")
+        drop_at = None
+        for idx, one in enumerate(kept):
+            if not isinstance(one, dict):
+                continue
+            name = str(one.get("name") or "attachment.bin")
+            data = one.get("data") or b""
+            c1, c2 = st.columns([4, 1])
+            with c1:
+                st.caption(f"`{name}` · {len(data):,} bytes")
+            with c2:
+                if st.button("빼기", key=f"pi_hold_extra_drop_{idx}", use_container_width=True):
+                    drop_at = idx
+        if drop_at is not None and 0 <= drop_at < len(kept):
+            kept.pop(drop_at)
+            st.session_state["pi_hold_extra_kept"] = kept
     uploaded = st.file_uploader(
         "추가 첨부파일",
         accept_multiple_files=True,
         key="pi_mail_extra_files",
     )
-    extra = _uploaded_mail_attachments(uploaded)
+    extra = _pi_compose_extra_attachments()
     if extra:
         extra_size = sum(len(b) for _, b in extra)
         names = ", ".join(f"`{n}`" for n, _ in extra)
@@ -7192,6 +7349,7 @@ def _open_mail_compose_dialog(
     st.session_state["pi_mail_compose_body"] = _strip_mail_signature(body)
     if not keep:
         st.session_state.pop("pi_mail_extra_files", None)
+        st.session_state.pop("pi_hold_extra_kept", None)
     st.session_state.pop("pi_mail_compose_cc", None)
     st.session_state["pi_left_mode"] = "mail"
     save_compose_live(st.session_state.get("pi_mail_draft"))
@@ -7269,6 +7427,7 @@ def _render_pi_send_flash() -> None:
 def _clear_pi_mail_compose_state() -> None:
     st.session_state.pop("pi_mail_draft", None)
     st.session_state.pop("pi_mail_extra_files", None)
+    st.session_state.pop("pi_hold_extra_kept", None)
     st.session_state.pop("pi_mail_compose_cc", None)
     st.session_state.pop("pi_mail_compose_subject", None)
     st.session_state.pop("pi_mail_compose_body", None)
