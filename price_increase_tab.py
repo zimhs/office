@@ -2536,6 +2536,18 @@ def _uploaded_mail_attachments(files: Any) -> list[tuple[str, bytes]]:
     return out
 
 
+def _smtp_send_timeout(
+    attachment_bytes: Optional[bytes] = None,
+    extra_attachments: Optional[list[tuple[str, bytes]]] = None,
+) -> int:
+    """큰 첨부는 20초 안에 못 올라가 연결이 끊긴다. 크기에 맞춰 기다린다."""
+    total = len(attachment_bytes or b"")
+    for _name, data in extra_attachments or []:
+        total += len(data or b"")
+    # base64로 커진 본문을 느린 회선에서도 올릴 시간
+    return min(300, max(60, 30 + (total * 2) // (40 * 1024)))
+
+
 def send_mail_smtp(
     *,
     to_addr: str,
@@ -2602,7 +2614,11 @@ def send_mail_smtp(
         server.sendmail(from_addr, all_rcpt, msg.as_bytes())
 
     try:
-        ok, note = _smtp_run(cfg, timeout=20, send_fn=_do_send)
+        ok, note = _smtp_run(
+            cfg,
+            timeout=_smtp_send_timeout(attachment_bytes, extra_attachments),
+            send_fn=_do_send,
+        )
         return True, f"발송 완료 → {', '.join(all_rcpt)}{note}"
     except smtplib.SMTPAuthenticationError:
         return (
@@ -2627,6 +2643,13 @@ def send_mail_smtp(
                 "발송 실패: 문자 인코딩 오류입니다. "
                 "메일 제목/본문 또는 secrets(비밀번호)에 특수 공백이 있는지 확인하고 "
                 "앱 비밀번호를 다시 입력해 주세요. "
+                f"({err})",
+            )
+        if "server not connected" in err.lower() or "connection unexpectedly closed" in err.lower():
+            return (
+                False,
+                "발송 실패: 첨부파일을 올리는 동안 메일 서버 연결이 끊겼습니다. "
+                "잠시 뒤 선택 발송을 다시 눌러 주세요. "
                 f"({err})",
             )
         return False, f"발송 실패: {e}"
@@ -5096,6 +5119,16 @@ def _render_pi_hold_mail(smtp_cfg: dict) -> None:
     edit_flash = st.session_state.pop("pi_hold_edit_flash", None)
     if edit_flash:
         st.info(f"개별 발송 탭에서 수정 중 · {edit_flash}")
+    send_flash = st.session_state.pop("pi_hold_send_flash", None)
+    if isinstance(send_flash, list):
+        for line in send_flash:
+            text = str(line or "").strip()
+            if not text:
+                continue
+            if text.startswith("발송됨"):
+                st.success(text)
+            else:
+                st.error(text)
     if not rows:
         st.info("임시저장된 메일이 없습니다. 개별 발송에서 임시저장을 누르세요.")
         return
@@ -5231,6 +5264,7 @@ def _render_pi_hold_mail(smtp_cfg: dict) -> None:
         st.error("SMTP가 연결되지 않아 발송할 수 없습니다.")
         return
     sent_ids: set[str] = set()
+    flashes: list[str] = []
     for hold_id in chosen_ids:
         one = by_id.get(hold_id)
         if not one:
@@ -5282,12 +5316,15 @@ def _render_pi_hold_mail(smtp_cfg: dict) -> None:
         )
         if ok:
             sent_ids.add(hold_id)
-            st.success(f"발송됨 · {hold_mail_label(one)}")
+            flashes.append(f"발송됨 · {hold_mail_label(one)}")
         else:
-            st.error(f"발송 실패 · {hold_mail_label(one)} · {msg}")
+            flashes.append(f"발송 실패 · {hold_mail_label(one)} · {msg}")
     if sent_ids:
         save_hold_mail([row for row in rows if str(row.get("id") or "") not in sent_ids])
         st.session_state["pi_hold_rev"] = int(st.session_state.get("pi_hold_rev") or 0) + 1
+    # 전체 재실행이 실패 문구를 지우지 않게 먼저 남긴다.
+    if flashes:
+        st.session_state["pi_hold_send_flash"] = flashes
     # fragment만 갱신하면 발송 이력 탭이 옛 목록을 유지한다 → 앱 전체 재실행
     if chosen_ids:
         _pi_rerun(full=True)

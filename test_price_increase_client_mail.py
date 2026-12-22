@@ -766,6 +766,16 @@ def test_update_hold_mail_replaces_same_row():
     assert update_hold_mail("없는id", {"subject": "x"}, path) is None
 
 
+def test_smtp_send_timeout_covers_large_hold_attachment():
+    from price_increase_tab import _smtp_send_timeout
+
+    small = _smtp_send_timeout(b"pdf", [])
+    big = _smtp_send_timeout(b"pdf", [("기사.pdf", b"x" * (5 * 1024 * 1024))])
+    assert small >= 60
+    assert big > small
+    assert big >= 180
+
+
 def test_hold_extra_files_survive_resave_and_reopen():
     """수정 중 붙인 첨부는 다시 임시저장한 뒤에도 같은 메일에 남는다."""
     import os
@@ -985,6 +995,8 @@ def test_hold_save_refreshes_hold_list():
     # 임시저장 발송 후 이력 탭이 갱신되도록 앱 전체 rerun
     send_tail = hold_fn.split('key="pi_hold_send"', 1)[1]
     assert "_pi_rerun(full=True)" in send_tail
+    assert "pi_hold_send_flash" in send_tail
+    assert "pi_hold_send_flash" in hold_fn
     hist = src.split("def _render_pi_sent_history", 1)[1].split("\ndef ", 1)[0]
     assert "pi_sent_log_rev" in hist
     assert "_pi_client_search_fold" in src
