@@ -534,6 +534,84 @@ def test_hold_edit_opens_in_mail_compose():
     assert "pi_hold_edit_pending" not in ss
 
 
+def test_second_hold_edit_replaces_the_open_mail():
+    """이미 연 임시저장이 있어도 다른 메일을 고르면 그 내용으로 바뀐다."""
+    import os
+    import tempfile
+    from unittest import mock
+
+    import price_increase_tab as m
+
+    folder = tempfile.mkdtemp()
+    path = os.path.join(folder, "compose_live.json")
+    ss = {
+        "pi_hold_editing_id": "hold1",
+        "pi_mail_compose_subject": "첫번째",
+        "pi_mail_compose_body": "첫번째 본문",
+        "pi_single_email": "a@hanmail.net",
+        "pi_single_clients": ["첫번째거래처"],
+        "pi_mail_draft": {
+            "hold_id": "hold1",
+            "subject": "첫번째",
+            "body": "첫번째 본문",
+            "client": "첫번째거래처",
+        },
+        "pi_hold_edit_pending": {
+            "id": "hold2",
+            "subject": "[신일가스] 두번째",
+            "body": "두번째 본문",
+            "to": "b@hanmail.net",
+            "cc": "",
+            "client": "다른거래처",
+            "attach_letter": False,
+        },
+    }
+    with mock.patch.object(m, "PI_COMPOSE_LIVE", path), mock.patch.object(m.st, "session_state", ss):
+        m._consume_hold_edit_open()
+    assert ss["pi_hold_editing_id"] == "hold2"
+    assert ss["pi_mail_compose_subject"] == "[신일가스] 두번째"
+    assert ss["pi_mail_compose_body"] == "두번째 본문"
+    assert ss["pi_mail_draft"]["hold_id"] == "hold2"
+    assert ss["pi_single_email"] == "b@hanmail.net"
+    assert ss["pi_single_clients"] == ["다른거래처"]
+    assert ss["pi_hold_open_mail_tab"] is True
+    assert "pi_hold_edit_pending" not in ss
+
+
+def test_hold_edit_reruns_mail_fragment_not_whole_app():
+    from unittest import mock
+
+    import price_increase_tab as m
+
+    ctx = mock.Mock()
+    ctx.query_string = ""
+    ctx.page_script_hash = "abc"
+    ctx.cached_message_hashes = frozenset()
+    ctx.context_info = None
+    ctx.fragment_storage._parent_by_id = {"child": "mail-tab"}
+    ctx.script_requests = mock.Mock()
+    thread = mock.Mock()
+    thread.fragment_id = "child"
+    with (
+        mock.patch(
+            "streamlit.runtime.scriptrunner.get_script_run_ctx",
+            return_value=ctx,
+        ),
+        mock.patch(
+            "streamlit.runtime.scriptrunner_utils.script_run_context.ThreadState.get",
+            return_value=thread,
+        ),
+        mock.patch.object(m.st, "empty"),
+        mock.patch.object(m, "_pi_click_session_button") as click,
+    ):
+        m._pi_rerun_mail_fragment()
+    ctx.script_requests.request_rerun.assert_called_once()
+    data = ctx.script_requests.request_rerun.call_args.args[0]
+    assert data.fragment_id_queue == ["mail-tab"]
+    assert data.is_fragment_scoped_rerun is True
+    click.assert_not_called()
+
+
 def test_hold_letter_restore_ignores_client_alias_while_editing():
     """대진에스아이 등 표기가 달라도 수정 중이면 공문 본문을 넣는다."""
     from unittest import mock
@@ -840,8 +918,14 @@ def test_hold_save_refreshes_hold_list():
     assert "pi_hold_edit_{hold_id}" in hold_fn
     edit_branch = hold_fn.split('st.button("수정"', 1)[1].split("if checked and hold_id", 1)[0]
     assert "_pi_rerun(full=True)" not in edit_branch
-    assert '_pi_click_session_button("_pi_hold_edit_kick")' in edit_branch
+    assert "_pi_rerun_mail_fragment()" in edit_branch
+    assert "pi_hold_edit_seq" in edit_branch
     assert "def _pi_hold_edit_kick_button" in src
+    clicker = src.split("def _pi_click_session_button", 1)[1].split("\ndef ", 1)[0]
+    assert "nonce" in clicker
+    assert "data-pi-stamp" in clicker
+    focus = src.split("def _pi_focus_single_tab", 1)[1].split("\ndef ", 1)[0]
+    assert "pi_hold_edit_seq" in focus
     assert "저장시각" in hold_fn
     assert "hold_mail_label(row)" not in hold_fn.split("if not rows", 1)[-1].split("by_id", 1)[0]
     assert "pi_hold_edit_pending" in hold_fn

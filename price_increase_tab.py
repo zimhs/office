@@ -10,6 +10,7 @@ import json
 import os
 import re
 import smtplib
+import time
 import unicodedata
 import ssl
 from copy import copy
@@ -4814,18 +4815,26 @@ def _consume_hold_edit_open() -> None:
     save_compose_live(draft)
 
 
-def _pi_click_session_button(widget_key: str) -> None:
-    """같은 메일 탭 안의 숨은 버튼을 누른다. 앱 전체를 다시 열지 않는다."""
+def _pi_click_session_button(widget_key: str, nonce: str = "") -> None:
+    """같은 메일 탭 안의 숨은 버튼을 누른다. 앱 전체를 다시 열지 않는다.
+
+    스크립트 내용이 같으면 두 번째부터는 브라우저가 다시 실행하지 않는다.
+    nonce 로 매번 다른 스크립트를 보낸다.
+    """
     key = str(widget_key or "")
+    stamp = str(nonce or time.time_ns())
     st.html(
         f"""<script>
         (function(){{
           var key = {key!r};
+          var stamp = {stamp!r};
           var d;
           try {{ d = window.parent.document; }} catch (e) {{ d = document; }}
           function clickBtn(){{
-            var host = d.querySelector('[class*="st-key-' + key + '"] button');
+            var nodes = d.querySelectorAll('[class*="st-key-' + key + '"] button');
+            var host = nodes.length ? nodes[nodes.length - 1] : null;
             if (!host) return false;
+            host.setAttribute('data-pi-stamp', stamp);
             host.click();
             return true;
           }}
@@ -4840,13 +4849,49 @@ def _pi_click_session_button(widget_key: str) -> None:
     )
 
 
+def _pi_rerun_mail_fragment() -> None:
+    """임시저장 조각에서 메일 탭만 다시 그린다. 대시보드 전체는 다시 열지 않는다."""
+    try:
+        from streamlit.runtime.scriptrunner import RerunData, get_script_run_ctx
+        from streamlit.runtime.scriptrunner_utils.script_run_context import ThreadState
+
+        ctx = get_script_run_ctx()
+        cur = str(getattr(ThreadState.get(), "fragment_id", "") or "")
+        parent_id = ""
+        storage = getattr(ctx, "fragment_storage", None) if ctx is not None else None
+        parents = getattr(storage, "_parent_by_id", None) if storage is not None else None
+        if isinstance(parents, dict) and cur:
+            parent_id = str(parents.get(cur) or "")
+        requests = getattr(ctx, "script_requests", None) if ctx is not None else None
+        if parent_id and requests is not None:
+            requests.request_rerun(
+                RerunData(
+                    query_string=str(getattr(ctx, "query_string", "") or ""),
+                    page_script_hash=str(getattr(ctx, "page_script_hash", "") or ""),
+                    fragment_id_queue=[parent_id],
+                    is_fragment_scoped_rerun=True,
+                    cached_message_hashes=getattr(ctx, "cached_message_hashes", frozenset()),
+                    context_info=getattr(ctx, "context_info", None),
+                )
+            )
+            st.empty()
+            return
+    except Exception:
+        pass
+    seq = int(st.session_state.get("pi_hold_edit_seq") or 0)
+    _pi_click_session_button("_pi_hold_edit_kick", nonce=str(seq or time.time_ns()))
+
+
 def _pi_request_hold_tab() -> bool:
     """임시저장 목록으로 간다. 메일 탭만 다시 그리고, 이미 요청했으면 다시 누르지 않는다."""
     if st.session_state.get("_pi_hold_kick_sent"):
         st.session_state.pop("_pi_hold_kick_sent", None)
         return False
     st.session_state["_pi_hold_kick_sent"] = True
-    _pi_click_session_button("_pi_hold_edit_kick")
+    _pi_click_session_button(
+        "_pi_hold_edit_kick",
+        nonce=f"hold:{time.time_ns()}",
+    )
     return True
 
 
@@ -4866,13 +4911,15 @@ def _pi_hold_edit_kick_button() -> None:
     st.button("수정열기", key="_pi_hold_edit_kick")
 
 
-def _pi_click_inner_tab(label: str) -> None:
+def _pi_click_inner_tab(label: str, nonce: str = "") -> None:
     """메일 안쪽 탭(개별 발송·임시저장)을 연다. parent 문서를 본다."""
     want = str(label or "").replace(" ", "")
+    stamp = str(nonce or time.time_ns())
     st.html(
         f"""<script>
         (function(){{
           var want = {want!r};
+          var stamp = {stamp!r};
           var d;
           try {{ d = window.parent.document; }} catch (e) {{ d = document; }}
           function clickTab(){{
@@ -4881,6 +4928,7 @@ def _pi_click_inner_tab(label: str) -> None:
               var t = (nodes[i].innerText || '').replace(/\\s+/g, '');
               if (!t) continue;
               if (t === want || t.indexOf(want) >= 0) {{
+                nodes[i].setAttribute('data-pi-stamp', stamp);
                 nodes[i].click();
                 return true;
               }}
@@ -4898,12 +4946,17 @@ def _pi_click_inner_tab(label: str) -> None:
 
 def _pi_focus_single_tab() -> None:
     """수정한 임시저장을 개별 발송 메일 작성에서 연다."""
-    _pi_click_inner_tab("개별발송")
+    nonce = (
+        f"{st.session_state.get('pi_hold_editing_id') or ''}:"
+        f"{st.session_state.get('pi_hold_edit_seq') or ''}"
+    )
+    _pi_click_inner_tab("개별발송", nonce=nonce)
 
 
 def _pi_focus_hold_tab() -> None:
     """저장 직후 임시저장 탭을 연다. 목록은 이미 이 실행에서 그려 둔다."""
-    _pi_click_inner_tab("임시저장")
+    nonce = f"hold-tab:{st.session_state.get('pi_hold_rev') or ''}:{time.time_ns()}"
+    _pi_click_inner_tab("임시저장", nonce=nonce)
 
 
 def _pi_hold_open_subject(hold_id: str) -> None:
@@ -5033,7 +5086,10 @@ def _render_pi_hold_mail(smtp_cfg: dict) -> None:
             with c5:
                 if st.button("수정", key=f"pi_hold_edit_{hold_id}", use_container_width=True):
                     st.session_state["pi_hold_edit_pending"] = dict(row)
-                    _pi_click_session_button("_pi_hold_edit_kick")
+                    st.session_state["pi_hold_edit_seq"] = (
+                        int(st.session_state.get("pi_hold_edit_seq") or 0) + 1
+                    )
+                    _pi_rerun_mail_fragment()
             if checked and hold_id:
                 chosen_ids.append(hold_id)
         send_col, drop_col = st.columns(2)
