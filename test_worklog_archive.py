@@ -620,6 +620,53 @@ class WorklogMonthArchiveTest(unittest.TestCase):
         finally:
             self._p_root.start()
 
+    def test_missing_day_does_not_open_month_workbook(self):
+        """저장 없는 날은 시트명만 보고 Drive 월 파일을 열지 않는다."""
+        year_dir = os.path.join(self.root, "2026")
+        os.makedirs(year_dir, exist_ok=True)
+        month_path = os.path.join(year_dir, "12월.xlsx")
+        wb = Workbook()
+        ws = wb.active
+        ws.title = "21"
+        ws["C5"] = self.wt.format_worklog_date(date(2026, 12, 21))
+        ws["C8"] = "saved-21"
+        ws["G8"] = "saved-21"
+        wb.save(month_path)
+        wb.close()
+
+        with patch.object(self.wt, "_load_archive_workbook", wraps=self.wt._load_archive_workbook) as load_mock:
+            self.assertIsNone(self.wt.read_worklog_cells_from_archive(date(2026, 12, 24)))
+            self.assertEqual(self.wt.read_worklog_extra_page_cells(date(2026, 12, 24)), [])
+            load_mock.assert_not_called()
+
+        cells = self.wt.read_worklog_cells_from_archive(date(2026, 12, 21))
+        self.assertIsNotNone(cells)
+        self.assertIn("saved-21", str(cells.get("C8") or ""))
+
+    def test_local_day_without_extra_sheets_skips_month_workbook(self):
+        """일자 파일에 추가 시트가 없고 월 파일에도 그날 추가 시트가 없으면 월 파일을 열지 않는다."""
+        d = date(2026, 12, 21)
+        year_dir = os.path.join(self.root, "2026")
+        os.makedirs(year_dir, exist_ok=True)
+        month_path = os.path.join(year_dir, "12월.xlsx")
+        wb = Workbook()
+        ws = wb.active
+        ws.title = "21"
+        ws["C8"] = "arch-21"
+        ws["G8"] = "arch-21"
+        wb.save(month_path)
+        wb.close()
+
+        local = os.path.join(self.cache, "2026-12-21.xlsx")
+        _write_day_xlsx(local, "local-21")
+
+        with patch.object(self.wt, "_load_archive_workbook", wraps=self.wt._load_archive_workbook) as load_mock:
+            extras = self.wt.read_worklog_extra_page_cells(d)
+            self.assertEqual(extras, [])
+            load_mock.assert_not_called()
+        cells = self.wt.read_worklog_cells(d)
+        self.assertIn("local-21", str(cells.get("C8") or "") + str(cells.get("G8") or ""))
+
 
 if __name__ == "__main__":
     unittest.main()
