@@ -3668,14 +3668,11 @@ def worklog_date_exists_in_archive(d: date) -> bool:
     titles = _worklog_archive_sheet_titles_for_lookup(d)
     found = False
     month_path = worklog_archive_month_path(d, create_year=False)
-    if month_path and os.path.exists(month_path) and load_workbook is not None:
+    if month_path and os.path.exists(month_path):
         try:
-            wb = _load_archive_workbook(month_path, read_only=True)
-            try:
-                if _resolve_archive_sheet_name(wb.sheetnames, d):
-                    found = True
-            finally:
-                wb.close()
+            names = _xlsx_workbook_sheet_names(month_path)
+            if _archive_names_may_contain_day(names, d):
+                found = True
         except Exception:
             pass
     if not found:
@@ -3688,15 +3685,12 @@ def worklog_date_exists_in_archive(d: date) -> bool:
             ):
                 if not os.path.exists(p):
                     continue
-                if p.endswith(f"{d.month}월.xlsx") and load_workbook is not None:
+                if p.endswith(f"{d.month}월.xlsx"):
                     try:
-                        wb = load_workbook(p, read_only=True)
-                        try:
-                            if _resolve_archive_sheet_name(wb.sheetnames, d):
-                                found = True
-                                break
-                        finally:
-                            wb.close()
+                        names = _xlsx_workbook_sheet_names(p)
+                        if _archive_names_may_contain_day(names, d):
+                            found = True
+                            break
                     except Exception:
                         pass
                 elif os.path.basename(p) == f"{d.isoformat()}.xlsx":
@@ -4203,7 +4197,39 @@ def _xlsx_workbook_sheet_names(path: str) -> list[str]:
     block = re.search(r"<sheets\b[^>]*>(.*?)</sheets>", xml, re.I | re.S)
     if not block:
         return []
-    return re.findall(r'<sheet\b[^>]*\bname="([^"]+)"', block.group(1), re.I)
+    return [html.unescape(n) for n in re.findall(r'<sheet\b[^>]*\bname="([^"]+)"', block.group(1), re.I)]
+
+
+def _archive_names_may_contain_day(names: list[str] | tuple[str, ...], d: date) -> bool:
+    """월 파일 시트명만으로 그 날짜 본문 시트가 있을 수 있는지."""
+    if _resolve_archive_sheet_name(names, d):
+        return True
+    return any(_openpyxl_duplicate_base_day(str(name)) == d.day for name in names or ())
+
+
+def _archive_names_have_extra_pages(names: list[str] | tuple[str, ...], d: date) -> bool:
+    return any(_is_archive_extra_sheet_name(str(name), d) for name in names or ())
+
+
+def _archive_sheet_names_need_normalize(
+    names: list[str] | tuple[str, ...], *, year: int, month: int
+) -> bool:
+    """0채움·충돌명·같은 날 중복 시트가 있으면 전체 로드 후 정규화가 필요하다."""
+    seen: dict[int, int] = {}
+    for name in names or ():
+        if _is_archive_extra_sheet_name(name) or _is_day_extra_sheet_name(name):
+            continue
+        day = _archive_sheet_day_number(str(name), expect_year=year, expect_month=month)
+        if day is None:
+            day = _openpyxl_duplicate_base_day(str(name))
+        if day is None:
+            continue
+        if str(name) != str(day):
+            return True
+        seen[day] = seen.get(day, 0) + 1
+        if seen[day] > 1:
+            return True
+    return False
 
 
 def _list_archive_saved_dates() -> set[str]:
@@ -4421,29 +4447,53 @@ def read_worklog_cells(d: date) -> dict:
         wb.close()
 
 
-def read_worklog_cells_from_archive(d: date) -> dict | None:
+def _archive_month_bundle(d: date) -> tuple[dict | None, list[dict]]:
+    """월별 파일에서 그날 본문·추가페이지를 한 번만 읽는다.
+
+    시트명에 그날이 없으면 Drive 월 파일을 openpyxl로 열지 않는다.
+    """
     if _worklog_day_marked_deleted(d):
-        return None
+        return None, []
     if load_workbook is None:
-        return None
+        return None, []
     month_path = worklog_archive_month_path(d, create_year=False)
     if not month_path or not os.path.exists(month_path):
-        return None
+        return None, []
+    names = _xlsx_workbook_sheet_names(month_path)
+    if names:
+        may_day = _archive_names_may_contain_day(names, d)
+        may_extra = _archive_names_have_extra_pages(names, d)
+        if not may_day and not may_extra:
+            return None, []
+        need_norm = _archive_sheet_names_need_normalize(names, year=d.year, month=d.month)
+    else:
+        # zip 시트명을 못 읽으면 기존처럼 월 파일을 연다.
+        may_day = True
+        may_extra = True
+        need_norm = True
     try:
-        wb = _load_archive_workbook(month_path, data_only=False)
+        wb = _load_archive_workbook(month_path, data_only=False, read_only=not need_norm)
         try:
-            _normalize_archive_month_day_sheets(wb, year=d.year, month=d.month)
-            name = _resolve_archive_sheet_name(wb.sheetnames, d)
-            if not name:
-                return None
-            labeled = _worksheet_labeled_date(wb[name])
-            if labeled is not None and labeled != d:
-                return None
-            return _cells_from_worksheet(wb[name], d)
+            if need_norm:
+                _normalize_archive_month_day_sheets(wb, year=d.year, month=d.month)
+            cells = None
+            if may_day or need_norm:
+                name = _resolve_archive_sheet_name(wb.sheetnames, d)
+                if name:
+                    labeled = _worksheet_labeled_date(wb[name])
+                    if labeled is None or labeled == d:
+                        cells = _cells_from_worksheet(wb[name], d)
+            extras = _extra_page_cells_from_workbook(wb, d) if may_extra else []
         finally:
             wb.close()
     except Exception:
-        return None
+        return None, []
+    return cells, extras
+
+
+def read_worklog_cells_from_archive(d: date) -> dict | None:
+    cells, _extras = _archive_month_bundle(d)
+    return cells
 
 # 💡 강제 템플릿 덮어쓰기 로직 적용
 def _apply_cells_to_worksheet(ws, d: date, cells: dict, *, include_panels: bool = True) -> None:
@@ -4549,32 +4599,28 @@ def read_worklog_extra_page_cells(d: date) -> list[dict]:
     path = worklog_path(d)
     if os.path.exists(path) and load_workbook is not None:
         try:
-            wb = load_workbook(path, data_only=False)
-            try:
-                extras = _extra_page_cells_from_workbook(wb, d)
-                if extras:
-                    return extras
-            finally:
-                wb.close()
+            names = _xlsx_workbook_sheet_names(path)
+            if (not names) or any(_is_day_extra_sheet_name(n) for n in names):
+                wb = load_workbook(path, data_only=False)
+                try:
+                    extras = _extra_page_cells_from_workbook(wb, d)
+                    if extras:
+                        return extras
+                finally:
+                    wb.close()
         except Exception:
             pass
     return _read_extra_pages_from_archive(d)
 
 
 def _read_extra_pages_from_archive(d: date) -> list[dict]:
-    if load_workbook is None:
-        return []
     month_path = worklog_archive_month_path(d, create_year=False)
-    if not month_path or not os.path.exists(month_path):
-        return []
-    try:
-        wb = _load_archive_workbook(month_path, data_only=False)
-        try:
-            return _extra_page_cells_from_workbook(wb, d)
-        finally:
-            wb.close()
-    except Exception:
-        return []
+    if month_path and os.path.exists(month_path):
+        names = _xlsx_workbook_sheet_names(month_path)
+        if names and not _archive_names_have_extra_pages(names, d):
+            return []
+    _cells, extras = _archive_month_bundle(d)
+    return extras
 
 
 def write_cells_to_path(path: str, d: date, cells: dict, *, force_template: bool = False) -> None:
@@ -6536,16 +6582,19 @@ def _stored_cells_for_date(d: date) -> dict:
             return packed
     except Exception:
         packed = None
-    try:
-        arch = read_worklog_cells_from_archive(d)
-        if arch is not None:
-            arch_p = _attach_extra_pages(arch, _read_extra_pages_from_archive(d))
-            if _worklog_cells_have_draft(arch_p):
-                if isinstance(memo, dict):
-                    memo[mk] = arch_p
-                return arch_p
-    except Exception:
-        pass
+    # 로컬 일자 파일이 비어 있을 때만 월별 저장본을 다시 본다.
+    # 로컬이 없으면 read_worklog_cells 가 이미 월별 파일을 확인했다.
+    if os.path.isfile(worklog_path(d)):
+        try:
+            arch = read_worklog_cells_from_archive(d)
+            if arch is not None:
+                arch_p = _attach_extra_pages(arch, _read_extra_pages_from_archive(d))
+                if _worklog_cells_have_draft(arch_p):
+                    if isinstance(memo, dict):
+                        memo[mk] = arch_p
+                    return arch_p
+        except Exception:
+            pass
     out = packed or _empty_cells(d)
     if isinstance(memo, dict):
         memo[mk] = out
