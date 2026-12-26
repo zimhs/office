@@ -13,8 +13,8 @@ class SidebarCollapseFullwidthTest(unittest.TestCase):
             cls.src = f.read()
 
     def test_streamlit_default_collapse_restored(self):
-        self.assertIn("STICKY_SCRIPT_VER_MAC = 54", self.src)
-        self.assertIn("_sticky_py_ver = 110", self.src)
+        self.assertIn("STICKY_SCRIPT_VER_MAC = 55", self.src)
+        self.assertIn("_sticky_py_ver = 111", self.src)
         self.assertIn("function stickyBarGeoStale", self.src)
         self.assertIn("function resyncStickyGeoLater", self.src)
         self.assertIn("분기사업분석 안정 시점", self.src)

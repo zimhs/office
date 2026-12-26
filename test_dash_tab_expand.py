@@ -66,7 +66,10 @@ class CloudClipFixIsolationTest(unittest.TestCase):
         self.assertIn("padding-top: 15px !important;", cloud_css)
         self.assertIn("z-index: 100000 !important;", cloud_css)
         self.assertNotIn("z-index: 100000 !important;", shared)
-        self.assertIn("cloudMode ? '100' : '990'", src)
+        self.assertIn("z-index', '990'", src)
+        self.assertIn("dashboard-bar-shield", src)
+        self.assertIn("function syncBarShield", src)
+        self.assertNotIn("cloudMode ? '100' : '990'", src)
         self.assertIn("Math.round(bot)", src)
         self.assertNotIn("return Math.max(got, 64)", src)
         self.assertIn("stSidebarCollapsedControl", src)
@@ -95,8 +98,8 @@ class CloudClipFixIsolationTest(unittest.TestCase):
         self.assertIn("dashboard-tab-scroll-next", src)
         self.assertIn("aria-label', '이전 탭'", src)
         self.assertIn("function sizeMainTabScrollWrap", src)
-        self.assertIn("_sticky_py_ver = 110", src)
-        self.assertIn("_STICKY_INJECT_VER = 101", src)
+        self.assertIn("_sticky_py_ver = 111", src)
+        self.assertIn("_STICKY_INJECT_VER = 102", src)
         self.assertIn("function ensureSidebarToggleLive", src)
         self.assertNotIn(
             "html:not(.dashboard-touch-mode) [data-testid=\"collapsedControl\"],\n"
@@ -121,7 +124,8 @@ class CloudClipFixIsolationTest(unittest.TestCase):
         self.assertIn("if (!cloudMode) return clampSpacerH(h);", src)
         self.assertIn("function healBlankTopGap", src)
         self.assertIn("if (nextH < barMinH) nextH = clampSpacerH(barMinH);", src)
-        self.assertIn("STICKY_SCRIPT_VER_MAC = 54", src)
+        self.assertIn("STICKY_SCRIPT_VER_MAC = 55", src)
+        self.assertIn("STICKY_SCRIPT_VER_IPAD = 74", src)
         tab2 = src.split("# Tab 2:", 1)[1].split("with tab3:", 1)[0]
         self.assertIn("dashboard-cloud-tab2-head-gap", tab2)
         self.assertIn("if _is_streamlit_cloud():", tab2)
