@@ -330,8 +330,8 @@ def inject_custom_css():
             small[data-testid="stCaptionContainer"] { display: none !important; }
             
             html, body, .stApp {
-                background-color: #F8FAFC !important;
-                color: #1E293B !important;
+                background-color: #0B1220 !important;
+                color: #F8FAFC !important;
                 font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
                 -webkit-tap-highlight-color: transparent;
             }
@@ -356,8 +356,8 @@ def inject_custom_css():
             /* 사이드바 — 접힘/펼침은 Streamlit 기본. position/height 덮어쓰면 >> 가 죽거나 창이 안 보임.
                헤더(z-index 1000002)가 왼쪽 << 버튼을 덮지 않도록 사이드바만 그 위에 둔다. */
             [data-testid="stSidebar"] {
-                background-color: #F1F5F9 !important;
-                border-right: 1px solid #E2E8F0;
+                background-color: #111827 !important;
+                border-right: 1px solid #334155;
                 z-index: 1000005 !important;
             }
             [data-testid="stSidebarCollapseButton"] {
@@ -374,7 +374,7 @@ def inject_custom_css():
             }
             [data-testid="stSidebar"] p, [data-testid="stSidebar"] span, 
             [data-testid="stSidebar"] label, [data-testid="stSidebar"] .stMarkdown {
-                color: #334155 !important;
+                color: #E2E8F0 !important;
             }
             /* 주소·채권·매출·통합탱크재고·탱크·기화기 불러오기는 초록. 업종 대분류는 기본색. */
             [data-testid="stSidebar"] .st-key-sb_slot_address button,
@@ -448,15 +448,15 @@ def inject_custom_css():
             div[data-testid="column"] { align-self: flex-start; }
 
             .metric-box {
-                background: #FFFFFF;
+                background: #152033;
                 padding: 16px 20px;
                 border-radius: 10px;
-                border: 1px solid #E2E8F0;
-                box-shadow: 0 4px 6px -1px rgba(0, 0, 0, 0.05);
+                border: 1px solid #334155;
+                box-shadow: 0 4px 6px -1px rgba(0, 0, 0, 0.35);
                 margin-bottom: 8px;
             }
-            .metric-label { color: #475569; font-size: 14px; font-weight: 600; margin-bottom: 6px; letter-spacing: 0; }
-            .metric-value { color: #0F172A; font-size: 22px; font-weight: 750; letter-spacing: -0.02em; }
+            .metric-label { color: #CBD5E1; font-size: 14px; font-weight: 600; margin-bottom: 6px; letter-spacing: 0; }
+            .metric-value { color: #F8FAFC; font-size: 22px; font-weight: 750; letter-spacing: -0.02em; }
 
             /* 거래처 분석 — 기업정보 펼침 카드 가독성 (조회 로직은 그대로) */
             .tab2-kakao-addr {
@@ -467,16 +467,16 @@ def inject_custom_css():
                 word-break: break-word;
             }
             .tab2-corp-card {
-                background: #FFFFFF;
-                border: 1px solid #CBD5E1;
-                border-left: 4px solid #1D4ED8;
+                background: #152033;
+                border: 1px solid #334155;
+                border-left: 4px solid #38BDF8;
                 border-radius: 12px;
                 padding: 18px 20px 16px;
                 margin: 10px 0 16px;
                 box-shadow: 0 4px 10px -2px rgba(15, 23, 42, 0.08);
             }
             .tab2-corp-title {
-                color: #0F172A;
+                color: #F8FAFC;
                 font-size: 18px;
                 font-weight: 750;
                 letter-spacing: -0.02em;
@@ -484,7 +484,7 @@ def inject_custom_css():
                 margin: 0 0 6px 0;
             }
             .tab2-corp-meta {
-                color: #475569;
+                color: #CBD5E1;
                 font-size: 14px;
                 font-weight: 600;
                 line-height: 1.45;
@@ -492,13 +492,13 @@ def inject_custom_css():
             }
             .tab2-corp-card .sec-title,
             .tab2-corp-sec .sec-title {
-                color: #0F172A;
+                color: #F8FAFC;
                 font-size: 15px;
                 font-weight: 750;
                 letter-spacing: -0.01em;
                 margin: 14px 0 8px;
                 padding-top: 10px;
-                border-top: 1px solid #E2E8F0;
+                border-top: 1px solid #334155;
             }
             .tab2-corp-card > .sec-title:first-of-type {
                 border-top: 0;
@@ -510,18 +510,18 @@ def inject_custom_css():
                 grid-template-columns: 7.2rem minmax(0, 1fr);
                 gap: 6px 14px;
                 padding: 8px 0;
-                border-bottom: 1px solid #F1F5F9;
+                border-bottom: 1px solid #243044;
                 align-items: start;
             }
             .tab2-corp-grid .row:last-child { border-bottom: 0; }
             .tab2-corp-grid .k {
-                color: #475569;
+                color: #CBD5E1;
                 font-size: 14px;
                 font-weight: 700;
                 line-height: 1.45;
             }
             .tab2-corp-grid .v {
-                color: #0F172A;
+                color: #F8FAFC;
                 font-size: 16px;
                 font-weight: 650;
                 line-height: 1.5;
@@ -539,19 +539,19 @@ def inject_custom_css():
             .tab2-corp-sec a {
                 font-size: 15px;
                 font-weight: 650;
-                color: #1D4ED8;
+                color: #7DD3FC;
                 line-height: 1.45;
             }
             
             .sub-header {
-                color: #0F172A;
+                color: #F8FAFC;
                 font-size: 18px;
                 font-weight: 750;
                 letter-spacing: -0.02em;
                 line-height: 1.35;
                 margin-top: 0 !important;
                 margin-bottom: 14px;
-                border-left: 4px solid #1D4ED8;
+                border-left: 4px solid #38BDF8;
                 padding-left: 12px;
             }
 
@@ -561,14 +561,20 @@ def inject_custom_css():
             [data-testid="stTabs"] [role="tabpanel"]:not([hidden]) [data-testid="stMarkdown"] p {
                 font-size: 15px !important;
                 line-height: 1.55 !important;
-                color: #1E293B !important;
+                color: #E2E8F0 !important;
+            }
+            /* 버튼 글자는 버튼 배경색을 따른다. 흰 버튼에 밝은 글자가 올라가지 않게 */
+            [data-testid="stTabs"] [role="tabpanel"]:not([hidden]) button p,
+            [data-testid="stTabs"] [role="tabpanel"]:not([hidden]) button span,
+            [data-testid="stTabs"] [role="tabpanel"]:not([hidden]) button div {
+                color: inherit !important;
             }
             [data-testid="stTabs"] [role="tabpanel"]:not([hidden]) [data-testid="stCaptionContainer"],
             [data-testid="stTabs"] [role="tabpanel"]:not([hidden]) small[data-testid="stCaptionContainer"] {
                 display: block !important;
                 font-size: 13.5px !important;
                 line-height: 1.5 !important;
-                color: #475569 !important;
+                color: #CBD5E1 !important;
                 font-weight: 500 !important;
             }
             [data-testid="stTabs"] [role="tabpanel"]:not([hidden]) [data-testid="stWidgetLabel"] p,
@@ -576,14 +582,14 @@ def inject_custom_css():
             [data-testid="stTabs"] [role="tabpanel"]:not([hidden]) label {
                 font-size: 13.5px !important;
                 font-weight: 650 !important;
-                color: #0F172A !important;
+                color: #F8FAFC !important;
                 line-height: 1.4 !important;
             }
             [data-testid="stTabs"] [role="tabpanel"]:not([hidden]) [data-testid="stExpander"] summary,
             [data-testid="stTabs"] [role="tabpanel"]:not([hidden]) [data-testid="stExpander"] summary p {
                 font-size: 14.5px !important;
                 font-weight: 650 !important;
-                color: #0F172A !important;
+                color: #F8FAFC !important;
                 line-height: 1.4 !important;
             }
             [data-testid="stTabs"] [role="tabpanel"]:not([hidden]) [data-testid="stDataFrame"] {
@@ -592,7 +598,7 @@ def inject_custom_css():
             [data-testid="stTabs"] [role="tabpanel"]:not([hidden]) h1,
             [data-testid="stTabs"] [role="tabpanel"]:not([hidden]) h2,
             [data-testid="stTabs"] [role="tabpanel"]:not([hidden]) h3 {
-                color: #0F172A !important;
+                color: #F8FAFC !important;
                 letter-spacing: -0.02em;
                 line-height: 1.35 !important;
             }
@@ -707,7 +713,7 @@ def inject_custom_css():
             html:has(.dashboard-filter-sticky [role="tablist"].dashboard-tabs-in-filter) .dashboard-filter-sticky {
                 /* 좌·우·상 테두리 제거, 하단 구분선만 유지 → 본문과 이질감 제거 */
                 border: none !important;
-                border-bottom: 1px solid #BFDBFE !important;
+                border-bottom: 1px solid #334155 !important;
                 border-radius: 0 !important;
                 box-shadow: none !important;
             }
@@ -753,7 +759,7 @@ def inject_custom_css():
                 left: auto !important;
                 width: 100% !important;
                 max-width: 100% !important;
-                background: #FFFFFF !important;
+                background: #152033 !important;
                 border: none !important;
                 box-shadow: none !important;
                 -webkit-overflow-scrolling: touch !important;
@@ -772,7 +778,7 @@ def inject_custom_css():
                 max-width: 100% !important;
                 min-width: 0 !important;
                 box-sizing: border-box !important;
-                background: #FFFFFF !important;
+                background: #152033 !important;
                 gap: 0 !important;
                 overflow: hidden !important;
             }
@@ -781,8 +787,8 @@ def inject_custom_css():
                 width: 28px !important;
                 min-width: 28px !important;
                 border: none !important;
-                background: #FFFFFF !important;
-                color: #334155 !important;
+                background: #152033 !important;
+                color: #E2E8F0 !important;
                 font-size: 22px !important;
                 line-height: 1 !important;
                 cursor: pointer !important;
@@ -796,8 +802,8 @@ def inject_custom_css():
                 display: none !important;
             }
             .dashboard-tab-scroll-btn:hover:not(.dashboard-tab-scroll-end) {
-                background: #F1F5F9 !important;
-                color: #0F172A !important;
+                background: #243044 !important;
+                color: #F8FAFC !important;
             }
             .dashboard-tab-scroll-btn.dashboard-tab-scroll-end {
                 opacity: 0.28 !important;
@@ -857,7 +863,7 @@ def inject_custom_css():
             .dashboard-filter-sticky.dashboard-filter-sticky-with-tabs {
                 /* 좌·우·상 테두리 제거, 하단 구분선만 유지 */
                 border: none !important;
-                border-bottom: 1px solid #BFDBFE !important;
+                border-bottom: 1px solid #334155 !important;
                 border-radius: 0 !important;
                 box-shadow: none !important;
             }
@@ -877,10 +883,10 @@ def inject_custom_css():
                 width: var(--dashboard-bar-width, 100%) !important;
                 max-width: var(--dashboard-bar-width, 100%) !important;
                 z-index: 990 !important;
-                background-color: #FFFFFF !important;
+                background-color: #152033 !important;
                 /* 좌·우·상 테두리 제거, 하단 구분선만 유지 → 본문과 이질감 제거 */
                 border: none !important;
-                border-bottom: 1px solid #BFDBFE !important;
+                border-bottom: 1px solid #334155 !important;
                 border-radius: 0 !important;
                 padding: 1px 6px 0 6px !important;
                 box-shadow: none !important;
@@ -899,7 +905,7 @@ def inject_custom_css():
                 padding: 8px 10px 0 10px !important;
                 box-shadow: 0 8px 14px -4px rgba(37, 99, 235, 0.18) !important;
                 margin-top: 0 !important;
-                background-color: #FFFFFF !important;
+                background-color: #152033 !important;
             }
 
             /* iPad만: 흰 가림막이 좌 >> · 우 메뉴를 덮지 않게 끔.
@@ -921,7 +927,7 @@ def inject_custom_css():
                 height: auto !important;
                 min-height: 2.5rem !important;
                 overflow: visible !important;
-                background: #FFFFFF !important;
+                background: #0B1220 !important;
                 opacity: 1 !important;
                 visibility: visible !important;
                 display: flex !important;
@@ -951,7 +957,7 @@ def inject_custom_css():
                 min-height: 2.75rem !important;
                 height: 2.75rem !important;
                 overflow: visible !important;
-                background: #FFFFFF !important;
+                background: #0B1220 !important;
                 z-index: 1000002 !important;
             }
             html:not(.dashboard-touch-mode) [data-testid="stToolbar"],
@@ -1040,7 +1046,7 @@ def inject_custom_css():
                 display: block !important;
                 height: 1px !important;
                 margin: 2px -6px 0 -6px !important;
-                background: #CBD5E1 !important;
+                background: #334155 !important;
                 box-shadow: none !important;
                 border-radius: 0 !important;
             }
@@ -1071,8 +1077,8 @@ def inject_custom_css():
                 margin-top: 1px !important;
                 margin-bottom: 0 !important;
                 padding: 0 0 2px 0 !important;
-                border-top: 1px solid #E2E8F0 !important;
-                background-color: #FFFFFF !important;
+                border-top: 1px solid #334155 !important;
+                background-color: #152033 !important;
                 box-sizing: border-box !important;
                 scrollbar-width: none;
                 touch-action: pan-x !important;
@@ -1326,7 +1332,7 @@ def inject_custom_css():
                     justify-content: flex-end !important;
                     align-items: center !important;
                     min-height: 2.25rem !important;
-                    background: #F1F5F9 !important;
+                    background: #111827 !important;
                     position: relative !important;
                     z-index: 2 !important;
                 }
@@ -1449,6 +1455,38 @@ def inject_custom_css():
                 display: none !important;
                 opacity: 0 !important;
                 pointer-events: none !important;
+            }
+
+            /* 다크 바탕 — 본문 글자·탭·입력은 밝게 */
+            [data-testid="stAppViewContainer"],
+            section.main,
+            [data-testid="stMain"] {
+                background-color: #0B1220 !important;
+                color: #F8FAFC !important;
+            }
+            [data-testid="stHeader"] {
+                background: #0B1220 !important;
+                color: #F8FAFC !important;
+            }
+            [data-testid="stTabs"] [role="tab"] {
+                color: #E2E8F0 !important;
+            }
+            [data-testid="stTabs"] [role="tab"][aria-selected="true"] {
+                color: #7DD3FC !important;
+            }
+            a, [data-testid="stMarkdownContainer"] a {
+                color: #7DD3FC !important;
+            }
+            [data-testid="stTextInput"] input,
+            [data-testid="stNumberInput"] input,
+            [data-testid="stDateInput"] input,
+            [data-testid="stTextArea"] textarea {
+                color: #F8FAFC !important;
+                background-color: #0F172A !important;
+            }
+            [data-baseweb="select"] > div {
+                background-color: #0F172A !important;
+                color: #F8FAFC !important;
             }
         </style>
         """,
@@ -2047,8 +2085,8 @@ def _dash_xlsx_btn_css() -> None:
           padding: 0 8px !important;
           border-radius: 6px !important;
           border: 1px solid #CBD5E1 !important;
-          background: #F8FAFC !important;
-          color: #334155 !important;
+          background: #1E293B !important;
+          color: #F8FAFC !important;
           font-size: 12px !important;
           font-weight: 700 !important;
           line-height: 22px !important;
@@ -15200,7 +15238,7 @@ def inject_sticky_tabs_script():
                 shield.style.setProperty('left', left + 'px', 'important');
                 shield.style.setProperty('width', Math.max(0, Math.round(rect.left + rect.width - left)) + 'px', 'important');
                 shield.style.setProperty('height', top + 'px', 'important');
-                shield.style.setProperty('background', '#F8FAFC', 'important');
+                shield.style.setProperty('background', '#0B1220', 'important');
                 shield.style.setProperty('z-index', '989', 'important');
                 shield.style.setProperty('pointer-events', 'none', 'important');
                 try { ensureSidebarToggleLive(); } catch (eShT) {}
