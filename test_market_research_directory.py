@@ -1,4 +1,4 @@
-"""시장조사 탭 — 대분류(시장조사/충전소/판매점) 종속 검색."""
+"""시장조사 탭 — 대분류(시장조사/거래처/충전소/판매점) 종속 검색."""
 from __future__ import annotations
 
 import unittest
@@ -184,6 +184,59 @@ class MarketResearchDirectoryTest(unittest.TestCase):
         self.assertIn("hp_gas_directory.csv", src)
         self.assertIn('key="mr_hp_gas_refresh"', src)
         self.assertIn("대분류 → 지역 → 산업단지 → 공급사 순으로 고른 뒤 **적용**을 누르세요.", src)
+        self.assertIn("거래처", mr.MR_CATEGORIES)
+        self.assertIn("메일주소", mr._MR_SHOW_COLS)
+
+    def test_email_column_and_dashboard_client_category(self):
+        import os
+        import tempfile
+        from unittest.mock import patch
+
+        df = pd.DataFrame(
+            [
+                _row("지엠레이저", region="충남", addr="충남 당진시 송악읍 순성로 822-49"),
+                _row("조사가스"),
+                _row("한미가스", cat="판매점", region="안성", complex_name="미분류"),
+            ]
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            mail_path = os.path.join(tmp, "found_emails.csv")
+            addr_path = os.path.join(tmp, "address.csv")
+            sales_dir = os.path.join(tmp, "sales")
+            os.makedirs(sales_dir)
+            with open(mail_path, "w", encoding="utf-8-sig") as f:
+                f.write("업체명,메일주소\n지엠레이저,aehui0222@naver.com\n")
+            with open(addr_path, "w", encoding="utf-8-sig") as f:
+                f.write("코드,사업체명,상호\n00498,지엠레이저,(주)지엠레이저\n")
+            with open(os.path.join(sales_dir, "202612.csv"), "w", encoding="utf-8-sig") as f:
+                f.write("거래처,품목명\n지엠레이저,N2\n한미가스,산소\n")
+            with patch.object(mr, "MR_FOUND_EMAIL_FILE", mail_path), patch.object(
+                mr, "MR_ADDRESS_FILE", addr_path
+            ), patch.object(mr, "MR_SALES_DIR", sales_dir):
+                out = mr.enrich_market_research_contacts(df)
+        gm = out[out["업체명"] == "지엠레이저"].iloc[0]
+        self.assertEqual(gm["대분류"], "거래처")
+        self.assertEqual(gm["메일주소"], "aehui0222@naver.com")
+        survey = out[out["업체명"] == "조사가스"].iloc[0]
+        self.assertEqual(survey["대분류"], "시장조사")
+        self.assertEqual(survey["메일주소"], "")
+        sale = out[out["업체명"] == "한미가스"].iloc[0]
+        self.assertEqual(sale["대분류"], "판매점")
+        only_client = mr._filter_frame(
+            out,
+            regions=(),
+            complexes=(),
+            suppliers=(),
+            query="",
+            include_factory=False,
+            categories=("거래처",),
+        )
+        self.assertEqual(list(only_client["업체명"]), ["지엠레이저"])
+        idx = mr_cascade.build_cascade_index(out)
+        self.assertEqual(
+            mr_cascade.region_opts(idx, include_factory=False, category="거래처"),
+            ["충남"],
+        )
 
     def test_hp_gas_refresh_keeps_open_industrial_and_sales(self):
         import os

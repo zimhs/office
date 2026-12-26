@@ -5,7 +5,7 @@ import re
 
 import pandas as pd
 
-MR_CATEGORIES = ("전체", "시장조사", "충전소", "판매점")
+MR_CATEGORIES = ("전체", "시장조사", "거래처", "충전소", "판매점")
 MR_DIRECTORY_CATS = frozenset({"충전소", "판매점"})
 
 
@@ -70,9 +70,9 @@ def build_cascade_index(df: pd.DataFrame) -> dict:
     else:
         union = df
     cats: dict[str, dict] = {}
-    for cat in ("시장조사", "충전소", "판매점"):
+    for cat in ("시장조사", "거래처", "충전소", "판매점"):
         sub = _split_category(df, cat) if has_cat else (survey_rows if cat == "시장조사" else df.iloc[0:0])
-        if cat == "시장조사" and "_factory_only" in sub.columns:
+        if cat in {"시장조사", "거래처"} and "_factory_only" in sub.columns:
             cats[cat] = {
                 "survey": _pack(sub.loc[~sub["_factory_only"]]),
                 "all": _pack(sub),
@@ -92,9 +92,9 @@ def _pack_for(index: dict, category: str, include_factory: bool) -> dict:
     if not isinstance(index, dict):
         return _empty_pack()
     cat = (category or "").strip()
-    if cat in MR_DIRECTORY_CATS or cat == "시장조사":
+    if cat in MR_DIRECTORY_CATS or cat in {"시장조사", "거래처"}:
         node = (index.get("cat") or {}).get(cat) or {}
-        if cat == "시장조사":
+        if cat in {"시장조사", "거래처"}:
             pack = node.get("all" if include_factory else "survey")
         else:
             pack = node.get("all") or node.get("survey")

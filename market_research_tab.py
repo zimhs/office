@@ -76,8 +76,12 @@ _HP_GAS_SIDO = (
     "제주특별자치도",
     "제주도",
 )
-MR_CATEGORIES = ("전체", "시장조사", "충전소", "판매점")
+MR_CATEGORIES = ("전체", "시장조사", "거래처", "충전소", "판매점")
 MR_DIRECTORY_CATS = frozenset({"충전소", "판매점"})
+MR_FOUND_EMAIL_FILE = os.path.join(MR_CACHE_DIR, "found_emails.csv")
+MR_ADDRESS_FILE = os.path.join("uploaded_cache", "address.csv")
+MR_SALES_DIR = os.path.join("uploaded_cache", "sales")
+_MR_EMAIL_RE = re.compile(r"[A-Z0-9._%+\-]+@[A-Z0-9.\-]+\.[A-Z]{2,}", re.I)
 MR_MANUAL_FILE = os.path.join(MR_CACHE_DIR, "manual_entries.json")
 MR_UPLOAD_DIR = os.path.join(MR_CACHE_DIR, "uploads")
 MR_UPLOAD_MANIFEST = os.path.join(MR_UPLOAD_DIR, "manifest.json")
@@ -220,6 +224,189 @@ def _company_key(name: str) -> str:
     )
     t = re.sub(r"[\s\(\)（）\[\]【】·\.\-_/,，、xX×]+", "", t)
     return t.casefold()
+
+
+def _mr_is_closed_client(name: str) -> bool:
+    t = _s(name)
+    return bool(t) and t[0] in {"z", "Z"}
+
+
+def _mr_add_customer_key(keys: set[str], name: str) -> None:
+    if _mr_is_closed_client(name):
+        return
+    k = _company_key(name)
+    if len(k) >= 2:
+        keys.add(k)
+
+
+def _dashboard_customer_keys() -> set[str]:
+    """대시보드 주소록·매출에 등록된 거래처명 키."""
+    keys: set[str] = set()
+    if os.path.isfile(MR_ADDRESS_FILE):
+        try:
+            raw = pd.read_csv(MR_ADDRESS_FILE, encoding="utf-8-sig", header=None)
+        except Exception:
+            try:
+                raw = pd.read_csv(MR_ADDRESS_FILE, encoding="cp949", header=None)
+            except Exception:
+                raw = pd.DataFrame()
+        header_i = None
+        if not raw.empty:
+            for i, row in raw.iterrows():
+                vals = [_s(x) for x in row.tolist()]
+                if "사업체명" in vals or "상호" in vals:
+                    header_i = i
+                    break
+        if header_i is not None:
+            body = raw.iloc[header_i + 1 :].copy()
+            body.columns = [
+                _s(x) or f"c{j}" for j, x in enumerate(raw.iloc[header_i].tolist())
+            ]
+            for col in ("사업체명", "상호"):
+                if col not in body.columns:
+                    continue
+                for name in body[col].tolist():
+                    _mr_add_customer_key(keys, name)
+    if os.path.isdir(MR_SALES_DIR):
+        for fn in sorted(os.listdir(MR_SALES_DIR)):
+            if not fn.lower().endswith(".csv"):
+                continue
+            path = os.path.join(MR_SALES_DIR, fn)
+            raw = pd.DataFrame()
+            for enc in ("utf-8-sig", "cp949", "euc-kr"):
+                try:
+                    raw = pd.read_csv(path, encoding=enc, header=None, dtype=str)
+                    break
+                except Exception:
+                    raw = pd.DataFrame()
+            if raw.empty:
+                continue
+            header_i = None
+            client_j = 0
+            for i, row in raw.head(30).iterrows():
+                vals = [_s(x) for x in row.tolist()]
+                if "거래처" in vals:
+                    header_i = i
+                    client_j = vals.index("거래처")
+                    break
+            if header_i is None:
+                continue
+            for name in raw.iloc[header_i + 1 :, client_j].tolist():
+                label = _s(name)
+                if not label or label in {"거래처", "거래처별 합계", "합계", "미지정"}:
+                    continue
+                _mr_add_customer_key(keys, label)
+    return keys
+
+
+def _found_email_map() -> dict[str, str]:
+    """확인된 메일. 같은 업체는 쉼표로 이어 붙인다."""
+    out: dict[str, list[str]] = {}
+    if not os.path.isfile(MR_FOUND_EMAIL_FILE):
+        return {}
+    try:
+        df = pd.read_csv(MR_FOUND_EMAIL_FILE, encoding="utf-8-sig")
+    except Exception:
+        return {}
+    if "업체명" not in df.columns or "메일주소" not in df.columns:
+        return {}
+    for _, row in df.iterrows():
+        k = _company_key(row.get("업체명"))
+        mail = _s(row.get("메일주소"))
+        if len(k) < 2 or not mail or "@" not in mail:
+            continue
+        bucket = out.setdefault(k, [])
+        if mail.casefold() not in {x.casefold() for x in bucket}:
+            bucket.append(mail)
+    return {k: ", ".join(v) for k, v in out.items()}
+
+
+def _emails_in_text(text: str) -> list[str]:
+    found: list[str] = []
+    for mail in _MR_EMAIL_RE.findall(_s(text)):
+        if mail.casefold() not in {x.casefold() for x in found}:
+            found.append(mail)
+    return found
+
+
+def enrich_market_research_contacts(df: pd.DataFrame) -> pd.DataFrame:
+    """메일주소 칸을 채우고, 대시보드 거래처와 같은 시장조사 행의 대분류를 거래처로 바꾼다."""
+    if df is None or getattr(df, "empty", True):
+        out = df.copy() if isinstance(df, pd.DataFrame) else pd.DataFrame()
+        if "메일주소" not in out.columns:
+            out["메일주소"] = ""
+        return out
+    out = df.copy()
+    if "메일주소" not in out.columns:
+        out["메일주소"] = ""
+    else:
+        out["메일주소"] = out["메일주소"].fillna("").astype(str)
+    email_map = _found_email_map()
+    cust_keys = _dashboard_customer_keys()
+    names = out["업체명"].map(_s) if "업체명" in out.columns else pd.Series([""] * len(out))
+    keys = names.map(_company_key)
+    notes = (
+        out["비고"].map(_s) if "비고" in out.columns else pd.Series([""] * len(out))
+    )
+    contacts = (
+        out["연락처"].map(_s) if "연락처" in out.columns else pd.Series([""] * len(out))
+    )
+    owners = (
+        out["담당자"].map(_s) if "담당자" in out.columns else pd.Series([""] * len(out))
+    )
+    cats = (
+        out["대분류"].map(_s) if "대분류" in out.columns else pd.Series(["시장조사"] * len(out))
+    )
+    mails: list[str] = []
+    new_cats: list[str] = []
+    for i in range(len(out)):
+        existing = _s(out["메일주소"].iloc[i])
+        parts = _emails_in_text(existing)
+        mapped = email_map.get(keys.iloc[i], "")
+        for mail in _emails_in_text(mapped):
+            if mail.casefold() not in {x.casefold() for x in parts}:
+                parts.append(mail)
+        for blob in (notes.iloc[i], contacts.iloc[i], owners.iloc[i]):
+            for mail in _emails_in_text(blob):
+                if mail.casefold() not in {x.casefold() for x in parts}:
+                    parts.append(mail)
+        mails.append(", ".join(parts))
+        cat = cats.iloc[i] or "시장조사"
+        if cat == "시장조사" and keys.iloc[i] in cust_keys:
+            cat = "거래처"
+        new_cats.append(cat)
+    out["메일주소"] = mails
+    if "대분류" in out.columns:
+        out["대분류"] = new_cats
+    if "_search" in out.columns:
+        out["_search"] = (
+            out["대분류"].astype(str)
+            + " "
+            + out.get("업체명", pd.Series([""] * len(out))).astype(str)
+            + " "
+            + out.get("주소", pd.Series([""] * len(out))).astype(str)
+            + " "
+            + out.get("업종", pd.Series([""] * len(out))).astype(str)
+            + " "
+            + out.get("사용가스", pd.Series([""] * len(out))).astype(str)
+            + " "
+            + out.get("공급사", pd.Series([""] * len(out))).astype(str)
+            + " "
+            + out.get("담당자", pd.Series([""] * len(out))).astype(str)
+            + " "
+            + out.get("연락처", pd.Series([""] * len(out))).astype(str)
+            + " "
+            + out["메일주소"].astype(str)
+            + " "
+            + out.get("비고", pd.Series([""] * len(out))).astype(str)
+            + " "
+            + out.get("출처", pd.Series([""] * len(out))).astype(str)
+            + " "
+            + out.get("산업단지", pd.Series([""] * len(out))).astype(str)
+            + " "
+            + out.get("조사일", pd.Series([""] * len(out))).astype(str)
+        ).str.casefold()
+    return out
 
 
 def _merge_unique_text(values, *, sep: str = " · ", max_parts: int = 12) -> str:
@@ -1641,7 +1828,8 @@ def load_market_research_frame(_cache_sig: str) -> tuple[pd.DataFrame, int, int]
     """
     disk = _frame_disk_load(_cache_sig)
     if disk is not None:
-        return disk
+        df, raw_n, removed = disk
+        return enrich_market_research_contacts(df), raw_n, removed
     root = ensure_market_research_cache()
     files = list(_list_xlsx(root))
     kind_map = {
@@ -1709,6 +1897,7 @@ def load_market_research_frame(_cache_sig: str) -> tuple[pd.DataFrame, int, int]
         "공급사",
         "담당자",
         "연락처",
+        "메일주소",
         "비고",
         "업체키",
         "병합건수",
@@ -1742,6 +1931,7 @@ def load_market_research_frame(_cache_sig: str) -> tuple[pd.DataFrame, int, int]
         "공급사",
         "담당자",
         "연락처",
+        "메일주소",
         "비고",
         "출처",
         "시트",
@@ -1786,6 +1976,7 @@ def load_market_research_frame(_cache_sig: str) -> tuple[pd.DataFrame, int, int]
     merged["_has_factory"] = merged["출처"].str.contains(
         "화성공장등록", regex=False, na=False
     )
+    merged = enrich_market_research_contacts(merged)
     _frame_disk_save(_cache_sig, merged, raw_n, removed)
     return merged, raw_n, removed
 
@@ -1809,7 +2000,13 @@ def _cached_cache_signature() -> str:
             parts.append(f"{p.name}:{os.path.getsize(p)}")
         except OSError:
             parts.append(p.name)
-    for extra in (_manual_entries_path(), MR_UPLOAD_MANIFEST, MR_HP_GAS_FILE):
+    for extra in (
+        _manual_entries_path(),
+        MR_UPLOAD_MANIFEST,
+        MR_HP_GAS_FILE,
+        MR_FOUND_EMAIL_FILE,
+        MR_ADDRESS_FILE,
+    ):
         try:
             if not os.path.exists(extra):
                 continue
@@ -1818,6 +2015,16 @@ def _cached_cache_signature() -> str:
             parts.append(f"{Path(extra).name}:{len(raw)}:{digest}")
         except OSError:
             parts.append(f"{Path(extra).name}:0")
+    if os.path.isdir(MR_SALES_DIR):
+        for fn in sorted(os.listdir(MR_SALES_DIR)):
+            if not fn.lower().endswith(".csv"):
+                continue
+            path = os.path.join(MR_SALES_DIR, fn)
+            try:
+                parts.append(f"sales:{fn}:{os.path.getsize(path)}")
+            except OSError:
+                parts.append(f"sales:{fn}:0")
+    parts.append("mrlogic:email-client-v1")
     return "|".join(parts) or "empty"
 
 
@@ -1837,6 +2044,7 @@ _MR_SHOW_COLS = [
     "공급사",
     "담당자",
     "연락처",
+    "메일주소",
     "비고",
     "출처",
     "시트",
@@ -2012,7 +2220,10 @@ def _cached_mr_tab_bundle(_cache_sig: str) -> tuple[pd.DataFrame, int, int, dict
     """병합 DF(slim) + cascade — disk·cache 1회, cascade 중복 빌드 없음."""
     disk = _bundle_disk_load(_cache_sig)
     if disk is not None:
-        return disk
+        slim, raw_n, removed_n, cascade = disk
+        cats = (cascade or {}).get("cat") or {}
+        if "메일주소" in slim.columns and "거래처" in cats:
+            return slim, raw_n, removed_n, cascade
     df, raw_n, removed_n = load_market_research_frame(_cache_sig)
     slim = _mr_slim_frame(df)
     if mr_cascade is None:
@@ -2300,7 +2511,7 @@ def _mr_filter_and_results_body(
             options=list(MR_CATEGORIES),
             horizontal=True,
             key="mr_w_cat",
-            help="시장조사 · 충전소 · 판매점. 전체를 고르면 2,400여 곳을 같이 검색합니다.",
+            help="시장조사 · 거래처 · 충전소 · 판매점. 전체를 고르면 목록을 같이 검색합니다.",
             **touch_kw,
         )
         c_fac, c_hide = st.columns(2)
@@ -2607,24 +2818,29 @@ def _mr_loaded_panel(latest_update_str: str = "") -> None:
     n_all = len(df)
     if "대분류" in df.columns:
         n_survey = int((df["대분류"].astype(str) == "시장조사").sum())
+        n_client = int((df["대분류"].astype(str) == "거래처").sum())
         n_fill = int((df["대분류"].astype(str) == "충전소").sum())
         n_sale = int((df["대분류"].astype(str) == "판매점").sum())
     else:
         n_survey = int((~df["_factory_only"]).sum()) if "_factory_only" in df.columns else n_all
+        n_client = 0
         n_fill = 0
         n_sale = 0
+    n_mail = int((df["메일주소"].astype(str).str.strip() != "").sum()) if "메일주소" in df.columns else 0
     n_merged_rows = int((df["병합건수"] > 1).sum()) if "병합건수" in df.columns else 0
     n_complex = int((df["산업단지"] != "미분류").sum()) if "산업단지" in df.columns else 0
-    c1, c2, c3, c4 = st.columns(4)
+    c1, c2, c3, c4, c5 = st.columns(5)
     c1.markdown(_metric_box("전체 검색", f"{n_all:,}"), unsafe_allow_html=True)
     c2.markdown(_metric_box("시장조사", f"{n_survey:,}"), unsafe_allow_html=True)
-    c3.markdown(_metric_box("충전소", f"{n_fill:,}"), unsafe_allow_html=True)
-    c4.markdown(_metric_box("판매점", f"{n_sale:,}"), unsafe_allow_html=True)
+    c3.markdown(_metric_box("거래처", f"{n_client:,}"), unsafe_allow_html=True)
+    c4.markdown(_metric_box("충전소", f"{n_fill:,}"), unsafe_allow_html=True)
+    c5.markdown(_metric_box("판매점", f"{n_sale:,}"), unsafe_allow_html=True)
     st.caption(
         f"산업단지 분류 {n_complex:,} · 원본→병합 {raw_n:,}→{n_all:,}"
         + (f" · 중복병합 {removed_n:,}건" if removed_n else "")
         + (f" · 병합 업체 {n_merged_rows:,}곳" if n_merged_rows else "")
-        + " · 대분류에서 시장조사/충전소/판매점을 고르면 지역·산업단지·검색이 따라갑니다."
+        + (f" · 메일주소 {n_mail:,}곳" if n_mail else "")
+        + " · 대분류에서 시장조사/거래처/충전소/판매점을 고르면 지역·산업단지·검색이 따라갑니다."
     )
     meta = _hp_gas_meta()
     if meta.get("updated_at"):
@@ -2747,6 +2963,7 @@ MR_MAP_EXTRA_KEYS = (
     "사용가스",
     "담당자",
     "연락처",
+    "메일주소",
     "비고",
     "출처",
 )
@@ -3595,7 +3812,7 @@ def _mr_live_map_html(sites: list | None = None) -> str:
     document.getElementById("pickedLine").innerHTML = "<b>" + line + "</b>";
     document.getElementById("pickedBox").style.display = "block";
     var extra = p.extra || {{}};
-    var keys = ["조사일","지역","산업단지","업종","사용가스","담당자","연락처","비고","출처"];
+    var keys = ["조사일","지역","산업단지","업종","사용가스","담당자","연락처","메일주소","비고","출처"];
     var lines = [];
     keys.forEach(function (k) {{
       var v = extra[k];
