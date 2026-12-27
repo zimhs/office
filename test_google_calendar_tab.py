@@ -101,6 +101,8 @@ class GoogleCalendarTabTest(unittest.TestCase):
         self.assertIn("_gc_pending_month", src)
         self.assertIn('key="gc_next"', src)
         self.assertIn("st-key-gc_ne_", src)
+        self.assertIn("color: #F8FAFC !important;", src)
+        self.assertNotIn("color: rgb(15, 23, 42) !important;", src)
         self.assertIn('type="tertiary"', src)
         self.assertNotIn('help="메모"', src)
         self.assertNotIn("@st.dialog", src)
