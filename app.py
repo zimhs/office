@@ -453,7 +453,8 @@ def inject_custom_css():
                 right: 0 !important;
                 height: 44px !important;
                 background: #0B1220 !important;
-                z-index: 1000007 !important;
+                /* 헤더(1000002)보다 아래. 오른쪽 Stop · Deploy · 메뉴가 가려지지 않게 */
+                z-index: 1000001 !important;
                 pointer-events: none !important;
             }
             #dashboard-sidebar-toggle {
@@ -1079,6 +1080,17 @@ def inject_custom_css():
                 min-height: 2.75rem !important;
                 height: 2.75rem !important;
                 align-items: center !important;
+            }
+            html:not(.dashboard-touch-mode) [data-testid="stToolbar"] button,
+            html:not(.dashboard-touch-mode) [data-testid="stToolbar"] a,
+            html:not(.dashboard-touch-mode) [data-testid="stMainMenu"],
+            html:not(.dashboard-touch-mode) [data-testid="stMainMenuButton"],
+            html:not(.dashboard-touch-mode) [data-testid="stAppDeployButton"],
+            html:not(.dashboard-touch-mode) [data-testid="stStatusWidget"] {
+                visibility: visible !important;
+                opacity: 1 !important;
+                pointer-events: auto !important;
+                color: #F8FAFC !important;
             }
             /* >> 버튼: display는 Streamlit이 접힘일 때만 킴. 강제 flex는 비활성/유령 버튼을 만듦 */
             [data-testid="stExpandSidebarButton"],
@@ -13740,7 +13752,7 @@ def inject_sticky_tabs_script():
     - 로컬·Cloud·iPad 공통: 프록시 탭바 없이 Streamlit 네이티브 탭만 유지
     """
     _cloud_sticky_js = "true" if _is_streamlit_cloud() else "false"
-    _sticky_py_ver = 112
+    _sticky_py_ver = 113
     components.html(
         """
         <script>
@@ -13783,8 +13795,8 @@ def inject_sticky_tabs_script():
             var SPACER_ID = 'dashboard-sticky-spacer';
             var SHIELD_ID = 'dashboard-top-shield';
             var BAR_SHIELD_ID = 'dashboard-bar-shield';
-            var STICKY_SCRIPT_VER_MAC = 56; /* v56: 상단 사이드바 버튼, 헤더를 대시보드 색으로 */
-            var STICKY_SCRIPT_VER_IPAD = 75; /* v75: 상단 사이드바 버튼, 헤더를 대시보드 색으로 */
+            var STICKY_SCRIPT_VER_MAC = 57; /* v57: 상단 막대는 헤더 아래, 오른쪽 메뉴를 다시 보이게 */
+            var STICKY_SCRIPT_VER_IPAD = 76; /* v76: 상단 막대는 헤더 아래, 오른쪽 메뉴를 다시 보이게 */
             /* 배포 후에도 옛 parentWin 핸들러가 남지 않도록 Python inject ver로 Ready 무효화 */
             if (parentWin.__dashboardStickyPyVer !== PY_STICKY_VER) {
                 parentWin.__dashboardStickyMacReady = 0;
@@ -15430,9 +15442,38 @@ def inject_sticky_tabs_script():
                 var open = sidebarLooksOpen();
                 btn.textContent = open ? '사이드바 닫기' : '사이드바';
                 btn.setAttribute('aria-label', open ? '사이드바 닫기' : '사이드바 열기');
+                chrome.style.setProperty('z-index', '1000001', 'important');
+                chrome.style.setProperty('pointer-events', 'none', 'important');
                 try {
                     var header = parentDoc.querySelector('[data-testid="stHeader"]');
-                    if (header) header.style.setProperty('background', '#0B1220', 'important');
+                    if (header) {
+                        header.style.setProperty('background', '#0B1220', 'important');
+                        header.style.setProperty('z-index', '1000002', 'important');
+                        header.style.setProperty('visibility', 'visible', 'important');
+                    }
+                    var toolbar = parentDoc.querySelector('[data-testid="stToolbar"]');
+                    if (toolbar) {
+                        toolbar.style.setProperty('visibility', 'visible', 'important');
+                        toolbar.style.setProperty('opacity', '1', 'important');
+                        toolbar.style.setProperty('pointer-events', 'auto', 'important');
+                    }
+                    var rightSels = [
+                        '[data-testid="stStatusWidget"]',
+                        '[data-testid="stAppDeployButton"]',
+                        '[data-testid="stMainMenu"]',
+                        '[data-testid="stMainMenuButton"]',
+                        '[data-testid="stToolbar"] button',
+                        '[data-testid="stToolbar"] a'
+                    ];
+                    var ri, nodes, ni;
+                    for (ri = 0; ri < rightSels.length; ri++) {
+                        nodes = parentDoc.querySelectorAll(rightSels[ri]);
+                        for (ni = 0; ni < nodes.length; ni++) {
+                            nodes[ni].style.setProperty('visibility', 'visible', 'important');
+                            nodes[ni].style.setProperty('opacity', '1', 'important');
+                            nodes[ni].style.setProperty('pointer-events', 'auto', 'important');
+                        }
+                    }
                 } catch (eHd) {}
             }
             function syncIpadTopShield(topPx) {
@@ -19167,7 +19208,7 @@ def _dash_filter_and_tabs_fragment() -> None:
     tab_proposal = _dash_tab_objs[15] if _biz_local else None
     # sticky/plotly 스크립트: 필터 rerun마다 재주입하면 로딩감 증가 → 버전 1회만 (맥·iPad 동일, UI 무손실)
     # 활성 탭 cookie 스크립트도 1회만 (리스너는 parent document에 유지)
-    _STICKY_INJECT_VER = 103
+    _STICKY_INJECT_VER = 104
     _ACTIVE_TAB_INJECT_VER = 25
     if st.session_state.pop("_dash_after_drive_boot", False):
         st.session_state["_dash_sticky_inject_ver"] = None
