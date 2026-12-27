@@ -5879,21 +5879,35 @@ div[class*="st-key-gc_mr_due_"] button {
 div[class*="st-key-gc_ne_"] button,
 div[class*="st-key-gc_nd_"] button,
 div[class*="st-key-gc_mr_ne_"] button,
-div[class*="st-key-gc_mr_nd_"] button {
+div[class*="st-key-gc_mr_nd_"] button,
+div[class*="st-key-gc_tr_"] button,
+div[class*="st-key-gc_mr_tr_"] button {
   min-height: 1.7rem !important;
   height: auto !important;
-  padding: 0 0.1rem !important;
+  min-width: 2.4rem !important;
+  padding: 0 0.35rem !important;
   white-space: nowrap !important;
+  background: #152033 !important;
+  border: 1px solid #334155 !important;
+  color: #F8FAFC !important;
 }
 [data-testid="stTabs"] [role="tabpanel"]:not([hidden]) div[class*="st-key-gc_ne_"] button p,
 [data-testid="stTabs"] [role="tabpanel"]:not([hidden]) div[class*="st-key-gc_nd_"] button p,
 [data-testid="stTabs"] [role="tabpanel"]:not([hidden]) div[class*="st-key-gc_mr_ne_"] button p,
-[data-testid="stTabs"] [role="tabpanel"]:not([hidden]) div[class*="st-key-gc_mr_nd_"] button p {
+[data-testid="stTabs"] [role="tabpanel"]:not([hidden]) div[class*="st-key-gc_mr_nd_"] button p,
+[data-testid="stTabs"] [role="tabpanel"]:not([hidden]) div[class*="st-key-gc_tr_"] button p,
+[data-testid="stTabs"] [role="tabpanel"]:not([hidden]) div[class*="st-key-gc_mr_tr_"] button p,
+div[class*="st-key-gc_ne_"] button p,
+div[class*="st-key-gc_nd_"] button p,
+div[class*="st-key-gc_mr_ne_"] button p,
+div[class*="st-key-gc_mr_nd_"] button p,
+div[class*="st-key-gc_tr_"] button p,
+div[class*="st-key-gc_mr_tr_"] button p {
   font-family: "Source Sans", sans-serif !important;
   font-size: 13.5px !important;
   font-weight: 650 !important;
   line-height: 1.4 !important;
-  color: rgb(15, 23, 42) !important;
+  color: #F8FAFC !important;
 }
 div[class*="st-key-gc_add_task_card"] [data-testid="stTextArea"] textarea,
 div[class*="st-key-gc_mr_add_card"] [data-testid="stTextArea"] textarea {
@@ -6123,19 +6137,28 @@ div[class*="st-key-gc_mr_due_"] button {
   border-radius: 6px !important;
 }
 div[class*="st-key-gc_mr_ne_"] button,
-div[class*="st-key-gc_mr_nd_"] button {
+div[class*="st-key-gc_mr_nd_"] button,
+div[class*="st-key-gc_mr_tr_"] button {
   min-height: 1.7rem !important;
   height: auto !important;
-  padding: 0 0.1rem !important;
+  min-width: 2.4rem !important;
+  padding: 0 0.35rem !important;
   white-space: nowrap !important;
+  background: #152033 !important;
+  border: 1px solid #334155 !important;
+  color: #F8FAFC !important;
 }
 [data-testid="stTabs"] [role="tabpanel"]:not([hidden]) div[class*="st-key-gc_mr_ne_"] button p,
-[data-testid="stTabs"] [role="tabpanel"]:not([hidden]) div[class*="st-key-gc_mr_nd_"] button p {
+[data-testid="stTabs"] [role="tabpanel"]:not([hidden]) div[class*="st-key-gc_mr_nd_"] button p,
+[data-testid="stTabs"] [role="tabpanel"]:not([hidden]) div[class*="st-key-gc_mr_tr_"] button p,
+div[class*="st-key-gc_mr_ne_"] button p,
+div[class*="st-key-gc_mr_nd_"] button p,
+div[class*="st-key-gc_mr_tr_"] button p {
   font-family: "Source Sans", sans-serif !important;
   font-size: 13.5px !important;
   font-weight: 650 !important;
   line-height: 1.4 !important;
-  color: rgb(15, 23, 42) !important;
+  color: #F8FAFC !important;
 }
 div[class*="st-key-gc_mr_add_card"] [data-testid="stTextArea"] textarea {
   min-height: 68px !important;
