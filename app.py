@@ -613,11 +613,86 @@ def inject_custom_css():
                 align-items: flex-start !important;
             }
             
-            div[role="radiogroup"] {
-                padding: 10px;
-                background: white;
-                border-radius: 8px;
-                border: 1px solid #E2E8F0;
+            /* 라디오·필·체크·캡션 — 다크 테마에서 박스 안 글자가 보이게.
+               (이전: background:white + 탭 본문 밝은 글자(#E2E8F0/#F8FAFC) → 흰 박스에서 식별 불가) */
+            div[role="radiogroup"],
+            [data-testid="stRadioGroup"] {
+                padding: 10px !important;
+                background: #1E293B !important;
+                border-radius: 8px !important;
+                border: 1px solid #64748B !important;
+            }
+            [data-testid="stRadio"] [data-testid="stWidgetLabel"] p,
+            [data-testid="stRadio"] [data-testid="stWidgetLabel"] label,
+            [data-testid="stRadio"] label,
+            [data-testid="stRadio"] p,
+            [data-testid="stRadio"] span,
+            [data-testid="stRadioOption"],
+            [data-testid="stRadioOption"] p,
+            [data-testid="stRadioOption"] span,
+            [data-testid="stRadioCaption"],
+            [data-testid="stRadioCaption"] p,
+            div[role="radiogroup"],
+            div[role="radiogroup"] label,
+            div[role="radiogroup"] p,
+            div[role="radiogroup"] span,
+            div[role="radiogroup"] div,
+            [data-testid="stTabs"] [role="tabpanel"]:not([hidden]) [data-testid="stRadio"] p,
+            [data-testid="stTabs"] [role="tabpanel"]:not([hidden]) [data-testid="stRadio"] span,
+            [data-testid="stTabs"] [role="tabpanel"]:not([hidden]) [data-testid="stRadioOption"] p,
+            [data-testid="stTabs"] [role="tabpanel"]:not([hidden]) [data-testid="stRadioCaption"] p,
+            [data-testid="stTabs"] [role="tabpanel"]:not([hidden]) div[role="radiogroup"] p {
+                color: #F8FAFC !important;
+            }
+            [data-testid="stRadioOption"][data-selected="true"],
+            [data-testid="stRadioOption"][data-selected="true"] p,
+            [data-testid="stRadioOption"][data-selected="true"] span,
+            [data-testid="stTabs"] [role="tabpanel"]:not([hidden]) [data-testid="stRadioOption"][data-selected="true"] p {
+                color: #FFFFFF !important;
+                font-weight: 700 !important;
+            }
+            /* 선택 안 된 원형 표시 — 어두운 박스에서도 테두리가 보이게 */
+            [data-testid="stRadioOption"] > div > div:first-child {
+                border-color: #94A3B8 !important;
+            }
+            [data-testid="stRadioOption"][data-selected="true"] > div > div:first-child {
+                border-color: #38BDF8 !important;
+                background-color: #38BDF8 !important;
+            }
+            [data-testid="stCheckbox"] label,
+            [data-testid="stCheckbox"] p,
+            [data-testid="stCheckbox"] span,
+            [data-testid="stCaptionContainer"],
+            [data-testid="stCaptionContainer"] p,
+            [data-testid="stButtonGroup"] [data-testid="stWidgetLabel"] p,
+            [data-testid="stButtonGroup"] button,
+            [data-testid="stButtonGroup"] span,
+            [data-testid="stButtonGroup"] p,
+            [data-testid="stTabs"] [role="tabpanel"]:not([hidden]) [data-testid="stCheckbox"] p,
+            [data-testid="stTabs"] [role="tabpanel"]:not([hidden]) [data-testid="stCaptionContainer"] p,
+            [data-testid="stTabs"] [role="tabpanel"]:not([hidden]) [data-testid="stButtonGroup"] p,
+            [data-testid="stTabs"] [role="tabpanel"]:not([hidden]) [data-testid="stButtonGroup"] span {
+                color: #F8FAFC !important;
+            }
+            [data-testid="stButtonGroup"] [role="radiogroup"],
+            [data-testid="stButtonGroup"] [role="group"] {
+                background: #1E293B !important;
+                border: 1px solid #64748B !important;
+                border-radius: 8px !important;
+                padding: 8px !important;
+            }
+            [data-testid="stButtonGroup"] [data-selected="true"],
+            [data-testid="stButtonGroup"] [aria-checked="true"],
+            [data-testid="stButtonGroup"] [aria-pressed="true"] {
+                background: #0369A1 !important;
+                color: #FFFFFF !important;
+                border-color: #38BDF8 !important;
+            }
+            [data-testid="stButtonGroup"] [data-selected="true"] span,
+            [data-testid="stButtonGroup"] [data-selected="true"] p,
+            [data-testid="stButtonGroup"] [aria-checked="true"] span,
+            [data-testid="stButtonGroup"] [aria-pressed="true"] span {
+                color: #FFFFFF !important;
             }
 
             /* ===== 상단 통합 고정바 (필터 + 탭) ===== */
