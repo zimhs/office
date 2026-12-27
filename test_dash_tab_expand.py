@@ -98,8 +98,10 @@ class CloudClipFixIsolationTest(unittest.TestCase):
         self.assertIn("dashboard-tab-scroll-next", src)
         self.assertIn("aria-label', '이전 탭'", src)
         self.assertIn("function sizeMainTabScrollWrap", src)
-        self.assertIn("_sticky_py_ver = 111", src)
-        self.assertIn("_STICKY_INJECT_VER = 102", src)
+        self.assertIn("_sticky_py_ver = 112", src)
+        self.assertIn("_STICKY_INJECT_VER = 103", src)
+        self.assertIn("dashboard-sidebar-toggle", src)
+        self.assertIn("function syncTopChrome", src)
         self.assertIn("function ensureSidebarToggleLive", src)
         self.assertNotIn(
             "html:not(.dashboard-touch-mode) [data-testid=\"collapsedControl\"],\n"
@@ -124,8 +126,8 @@ class CloudClipFixIsolationTest(unittest.TestCase):
         self.assertIn("if (!cloudMode) return clampSpacerH(h);", src)
         self.assertIn("function healBlankTopGap", src)
         self.assertIn("if (nextH < barMinH) nextH = clampSpacerH(barMinH);", src)
-        self.assertIn("STICKY_SCRIPT_VER_MAC = 55", src)
-        self.assertIn("STICKY_SCRIPT_VER_IPAD = 74", src)
+        self.assertIn("STICKY_SCRIPT_VER_MAC = 56", src)
+        self.assertIn("STICKY_SCRIPT_VER_IPAD = 75", src)
         tab2 = src.split("# Tab 2:", 1)[1].split("with tab3:", 1)[0]
         self.assertIn("dashboard-cloud-tab2-head-gap", tab2)
         self.assertIn("if _is_streamlit_cloud():", tab2)

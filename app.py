@@ -443,6 +443,36 @@ def inject_custom_css():
                 opacity: 1 !important;
                 pointer-events: auto !important;
                 z-index: 1000008 !important;
+                color: #F8FAFC !important;
+                background: #152033 !important;
+            }
+            #dashboard-top-chrome {
+                position: fixed !important;
+                top: 0 !important;
+                left: 0 !important;
+                right: 0 !important;
+                height: 44px !important;
+                background: #0B1220 !important;
+                z-index: 1000007 !important;
+                pointer-events: none !important;
+            }
+            #dashboard-sidebar-toggle {
+                pointer-events: auto !important;
+                position: fixed !important;
+                top: 6px !important;
+                left: 10px !important;
+                z-index: 1000009 !important;
+                height: 32px !important;
+                min-width: 96px !important;
+                padding: 0 12px !important;
+                border: 1px solid #7DD3FC !important;
+                border-radius: 8px !important;
+                background: #152033 !important;
+                color: #F8FAFC !important;
+                font-size: 14px !important;
+                font-weight: 700 !important;
+                line-height: 30px !important;
+                cursor: pointer !important;
             }
 
             div[data-testid="column"] { align-self: flex-start; }
@@ -1545,7 +1575,9 @@ def inject_custom_css():
                 background-color: #0B1220 !important;
                 color: #F8FAFC !important;
             }
-            [data-testid="stHeader"] {
+            [data-testid="stHeader"],
+            [data-testid="stDecoration"],
+            [data-testid="stToolbar"] {
                 background: #0B1220 !important;
                 color: #F8FAFC !important;
             }
@@ -13708,7 +13740,7 @@ def inject_sticky_tabs_script():
     - 로컬·Cloud·iPad 공통: 프록시 탭바 없이 Streamlit 네이티브 탭만 유지
     """
     _cloud_sticky_js = "true" if _is_streamlit_cloud() else "false"
-    _sticky_py_ver = 111
+    _sticky_py_ver = 112
     components.html(
         """
         <script>
@@ -13751,8 +13783,8 @@ def inject_sticky_tabs_script():
             var SPACER_ID = 'dashboard-sticky-spacer';
             var SHIELD_ID = 'dashboard-top-shield';
             var BAR_SHIELD_ID = 'dashboard-bar-shield';
-            var STICKY_SCRIPT_VER_MAC = 55; /* v55: 고정바 뒤 불투명 가림막, 스크롤 본문이 탭줄을 덮지 않음 */
-            var STICKY_SCRIPT_VER_IPAD = 74; /* v74: 고정바 뒤 불투명 가림막 */
+            var STICKY_SCRIPT_VER_MAC = 56; /* v56: 상단 사이드바 버튼, 헤더를 대시보드 색으로 */
+            var STICKY_SCRIPT_VER_IPAD = 75; /* v75: 상단 사이드바 버튼, 헤더를 대시보드 색으로 */
             /* 배포 후에도 옛 parentWin 핸들러가 남지 않도록 Python inject ver로 Ready 무효화 */
             if (parentWin.__dashboardStickyPyVer !== PY_STICKY_VER) {
                 parentWin.__dashboardStickyMacReady = 0;
@@ -14262,7 +14294,7 @@ def inject_sticky_tabs_script():
                     + 'html.dashboard-touch-mode [data-testid="stHeader"]{'
                     + 'position:fixed!important;top:0!important;left:0!important;right:0!important;'
                     + 'height:auto!important;min-height:2.5rem!important;overflow:visible!important;'
-                    + 'background:#fff!important;opacity:1!important;visibility:visible!important;'
+                    + 'background:#0B1220!important;opacity:1!important;visibility:visible!important;'
                     + 'display:flex!important;pointer-events:auto!important;z-index:1000002!important;}'
                     + 'html.dashboard-touch-mode [data-testid="stToolbar"],'
                     + 'html.dashboard-touch-mode [data-testid="stDecoration"]{'
@@ -14375,7 +14407,7 @@ def inject_sticky_tabs_script():
                     if (header) {
                         header.style.setProperty('position', 'fixed', 'important');
                         header.style.setProperty('top', '0', 'important');
-                        header.style.setProperty('background', '#FFFFFF', 'important');
+                        header.style.setProperty('background', '#0B1220', 'important');
                     }
                 } catch (eH) {}
                 try {
@@ -15353,6 +15385,56 @@ def inject_sticky_tabs_script():
                 shield.style.setProperty('z-index', '989', 'important');
                 shield.style.setProperty('pointer-events', 'none', 'important');
             }
+            function clickSidebarControl(open) {
+                var el = null;
+                if (open) {
+                    el = parentDoc.querySelector('[data-testid="stSidebarCollapseButton"] button')
+                        || parentDoc.querySelector('[data-testid="stSidebarCollapseButton"]');
+                } else {
+                    var list = collectSidebarToggles();
+                    el = list.length ? list[0] : null;
+                    if (el && el.querySelector && !el.matches('button')) {
+                        el = el.querySelector('button') || el;
+                    }
+                }
+                if (!el) return false;
+                try { el.click(); return true; } catch (eClk) { return false; }
+            }
+            function syncTopChrome() {
+                /* 상단 흰 줄이 남아도 사이드바 버튼이 보이게, 대시보드 색 막대와 버튼을 둔다. */
+                var chrome = parentDoc.getElementById('dashboard-top-chrome');
+                if (!chrome) {
+                    chrome = parentDoc.createElement('div');
+                    chrome.id = 'dashboard-top-chrome';
+                    parentDoc.body.appendChild(chrome);
+                }
+                var btn = parentDoc.getElementById('dashboard-sidebar-toggle');
+                if (!btn) {
+                    btn = parentDoc.createElement('button');
+                    btn.id = 'dashboard-sidebar-toggle';
+                    btn.type = 'button';
+                    parentDoc.body.appendChild(btn);
+                }
+                if (!parentWin.__dashboardSidebarToggleBound) {
+                    parentWin.__dashboardSidebarToggleBound = true;
+                    parentDoc.addEventListener('click', function(ev) {
+                        var t = ev.target;
+                        if (!t) return;
+                        if (t.id !== 'dashboard-sidebar-toggle' && !(t.closest && t.closest('#dashboard-sidebar-toggle'))) return;
+                        try { ev.preventDefault(); ev.stopPropagation(); } catch (eEv) {}
+                        clickSidebarControl(sidebarLooksOpen());
+                        parentWin.setTimeout(syncTopChrome, 180);
+                        parentWin.setTimeout(syncTopChrome, 500);
+                    }, true);
+                }
+                var open = sidebarLooksOpen();
+                btn.textContent = open ? '사이드바 닫기' : '사이드바';
+                btn.setAttribute('aria-label', open ? '사이드바 닫기' : '사이드바 열기');
+                try {
+                    var header = parentDoc.querySelector('[data-testid="stHeader"]');
+                    if (header) header.style.setProperty('background', '#0B1220', 'important');
+                } catch (eHd) {}
+            }
             function syncIpadTopShield(topPx) {
                 /* iPad: 흰 가림막이 좌 >> · 우 메뉴를 덮지 않게 숨김.
                    헤더(흰색)가 그 자리를 차지한다. */
@@ -15528,6 +15610,7 @@ def inject_sticky_tabs_script():
                         var frozenR = targetBox.getBoundingClientRect();
                         syncIpadTopShield(Math.round(frozenR.top));
                         syncBarShield(targetBox);
+                        syncTopChrome();
                     } catch (eShF) {}
                     return;
                 }
@@ -15592,6 +15675,7 @@ def inject_sticky_tabs_script():
                 try {
                     syncIpadTopShield(topPx);
                     syncBarShield(targetBox);
+                    syncTopChrome();
                 } catch (eShI) {}
                 parentWin.__dashboardIpadTarget = targetBox;
                 parentWin.__dashboardIpadSpacer = parentDoc.getElementById(SPACER_ID);
@@ -15840,6 +15924,7 @@ def inject_sticky_tabs_script():
                 } catch (eSaveOpen) {}
                 syncTopShield(topMac, rectMac);
                 try { syncBarShield(filterBox); } catch (eBarSh) {}
+                try { syncTopChrome(); } catch (eTopCh) {}
                 /* 로컬·Cloud 공통: 실측 스페이서 + 본문 틈 실측 제거 */
                 applySpacerForBar(filterBox, filterH, false);
                 try { snapContentToBar(filterBox); } catch (eSnapM) {}
@@ -19082,7 +19167,7 @@ def _dash_filter_and_tabs_fragment() -> None:
     tab_proposal = _dash_tab_objs[15] if _biz_local else None
     # sticky/plotly 스크립트: 필터 rerun마다 재주입하면 로딩감 증가 → 버전 1회만 (맥·iPad 동일, UI 무손실)
     # 활성 탭 cookie 스크립트도 1회만 (리스너는 parent document에 유지)
-    _STICKY_INJECT_VER = 102
+    _STICKY_INJECT_VER = 103
     _ACTIVE_TAB_INJECT_VER = 25
     if st.session_state.pop("_dash_after_drive_boot", False):
         st.session_state["_dash_sticky_inject_ver"] = None
