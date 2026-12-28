@@ -1302,13 +1302,22 @@ def test_price_table_keeps_only_the_chosen_effective_date():
         "2026-12-01",
     )
     found = []
-    for row in ws.iter_rows(min_row=1, max_row=ws.max_row, max_col=10):
+    stale = []
+    for row in ws.iter_rows(min_row=1, max_row=ws.max_row, max_col=27):
         for cell in row:
-            if isinstance(cell.value, str) and "시행" in cell.value and "일자" in cell.value:
+            if not isinstance(cell.value, str):
+                continue
+            if "적용" in str(ws.cell(36, cell.column).value or "") or cell.value.endswith("일부"):
                 found.append(cell.value)
-    assert len(found) == 1
-    assert "12월 01일" in found[0]
-    assert "07월" not in found[0]
+            if "시행" in cell.value and "일자" in cell.value:
+                stale.append(cell.value)
+    assert any(v == "2026년12월1일부" for v in found)
+    assert stale == []
+    assert any(
+        isinstance(cell.value, str) and "현재 공급가액 대비 +10원 인상" in cell.value
+        for row in ws.iter_rows(min_row=36, max_row=ws.max_row, max_col=27)
+        for cell in row
+    )
 
 
 def test_mail_staff_clients_survive_leaving_the_tab():
@@ -1402,13 +1411,17 @@ def test_editor_checkbox_sits_left_of_name_and_old_price_is_optional():
         include_old=False,
     )
     assert "기존단가" not in shown
-    assert "인상단가" in shown
+    assert "인상단가" not in shown
+    assert "현재 공급가액 대비 +20원 인상" in shown
+    assert "2026년12월1일부" in shown
+    assert ">kg<" in shown
     kept = m._pi_price_preview_html(
         [{"품목명": "N2 (kg, Bulk)", "기존단가": 310, "인상적용단가": 330}],
         "2026-12-01",
         include_old=True,
     )
-    assert "기존단가" in kept
+    assert "현재 공급가액 대비 +20원 인상" in kept
+    assert "기존단가" not in kept
 
 
 def test_editor_old_new_price_no_decimals():
@@ -1731,6 +1744,41 @@ def test_letter_folder_lists_every_xlsx():
         os.rmdir(folder)
 
 
+def test_letter_price_table_shows_increase_against_current_price():
+    from price_increase_tab import (
+        _pi_adjust_price_text,
+        _pi_letter_price_rows,
+        _pi_letter_unit,
+        _pi_price_preview_html,
+    )
+
+    assert _pi_letter_unit("AR (kg, Bulk)") == "kg"
+    assert _pi_letter_unit("N2 (liter, Bulk)") == "liter"
+    assert _pi_letter_unit("O2 (공업용, 40L)") == "BT"
+    assert _pi_letter_unit("Ar (일반)") == "BT"
+    assert _pi_letter_unit("용기검사 (일반)") == ""
+    assert _pi_adjust_price_text(600, 620) == "현재 공급가액 대비 +20원 인상"
+    assert _pi_adjust_price_text(12800, 13200) == "현재 공급가액 대비 +400원 인상"
+    rows = _pi_letter_price_rows(
+        [
+            {"품목명": "AR (kg, Bulk)", "기존단가": 600, "인상적용단가": 620, "비고": ""},
+            {"품목명": "O2 (공업용, 40L)", "기존단가": 7500, "인상적용단가": 8000, "비고": "AR 혼합가스 일체"},
+        ],
+        "2026-12-01",
+    )
+    assert rows[0]["조정 가격"] == "현재 공급가액 대비 +20원 인상"
+    assert rows[0]["적용일자"] == "2026년12월1일부"
+    assert rows[1]["단위"] == "BT"
+    assert rows[1]["비고"] == "AR 혼합가스 일체"
+    html = _pi_price_preview_html(
+        [{"품목명": "AR (kg, Bulk)", "기존단가": 600, "인상적용단가": 620, "비고": ""}],
+        "2026-12-01",
+    )
+    assert "품명" in html and "조정 가격" in html and "적용일자" in html
+    assert "현재 공급가액 대비 +20원 인상" in html
+    assert "600" not in html and "620" not in html
+
+
 def test_price_preview_html_lists_saved_rows():
     from price_increase_tab import _pi_price_preview_html
 
@@ -1743,8 +1791,9 @@ def test_price_preview_html_lists_saved_rows():
     )
     assert "단가 조정 내용" in html
     assert "N2" in html
-    assert "220" in html
-    assert "2026년 11월 01일" in html
+    assert "현재 공급가액 대비 +20원 인상" in html
+    assert "2026년11월1일부" in html
+    assert "220" not in html
     assert _pi_price_preview_html([], "2026-11-01") == ""
 
 
@@ -2133,8 +2182,10 @@ def test_history_print_uses_excel_page_setup():
     assert height > 400
     assert "인쇄하기" in html
     assert html.find('id="pi-xl"') < html.find('id="pi-xl-print"')
-    assert 'colspan="9"' in html
-    assert 'colspan="6"' in html
+    assert 'colspan="7"' in html
+    assert 'colspan="8"' in html
+    assert "현재 공급가액 대비 +15원 인상" in html
+    assert "2027년01월1일부" in html
     name_at = html.find("N2 (liter, Bulk)")
     assert name_at > 0 and "text-align:center" in html[max(0, name_at - 500) : name_at]
     assert "@page" in html
