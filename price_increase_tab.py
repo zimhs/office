@@ -2069,13 +2069,14 @@ def _pi_restore_representative_label(ws, after_row: int, label: str) -> None:
 def _write_price_adjust_table(
     ws, items: list[dict], effective: str, *, include_old: bool | None = None
 ) -> None:
-    """단가 조정 내용. 기존단가는 넣을지 고른 경우에만 칸을 만든다."""
+    """단가 조정 내용. 현재 공급가액 대비 인상액과 적용일자를 적는다."""
+    del include_old
     rep_label = _pi_representative_label(ws)
     clean = [it for it in items if str(it.get("품목명") or "").strip()]
     n = len(clean)
     _shrink_letter_body_for_table(ws, max(n, 1))
 
-    need_rows = 1 + max(n, 1) + 1  # header + data + 시행일
+    need_rows = 1 + max(n, 1) + 1  # header + data + 단위 안내
     avail = 5  # rows 36..40
     if need_rows > avail:
         try:
@@ -2102,8 +2103,7 @@ def _write_price_adjust_table(
         bottom=Side(style="thin", color="64748B"),
     )
     header_fill = PatternFill("solid", fgColor="0F766E") if PatternFill else None
-    show_old = _pi_include_old_price(include_old)
-    spans = _pi_price_table_spans(show_old)
+    spans = _pi_price_table_spans()
 
     header_row = 36
     for title, (c1, c2) in spans.items():
@@ -2125,17 +2125,11 @@ def _write_price_adjust_table(
     ws.row_dimensions[header_row].height = 18
 
     data_start = 37
-    rows_src = clean if clean else [{"품목명": "-", "기존단가": 0, "인상적용단가": 0, "비고": ""}]
-    for i, it in enumerate(rows_src):
+    rows_src = _pi_letter_price_rows(clean, effective) or [
+        {"품명": "-", "단위": "", "조정 가격": "", "적용일자": "", "비고": ""}
+    ]
+    for i, vals in enumerate(rows_src):
         r = data_start + i
-        vals = {
-            "제품명": str(it.get("품목명") or ""),
-            "기존단가": f"{float(it.get('기존단가') or 0):,.0f}",
-            "인상단가": f"{float(it.get('인상적용단가') or 0):,.0f}",
-            "비고": str(it.get("비고") or ""),
-        }
-        if not show_old:
-            vals.pop("기존단가", None)
         for title, (c1, c2) in spans.items():
             try:
                 if c2 > c1:
@@ -2144,13 +2138,13 @@ def _write_price_adjust_table(
                 pass
             cell = ws.cell(r, c1, vals[title])
             cell.font = Font(name="맑은 고딕", size=10)
-            cell.alignment = Alignment(horizontal="center", vertical="center")
+            cell.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
             for c in range(c1, c2 + 1):
                 try:
                     ws.cell(r, c).border = thin
                 except Exception:
                     pass
-        ws.row_dimensions[r].height = 18
+        ws.row_dimensions[r].height = 20
 
     eff_row = data_start + len(rows_src)
     _unmerge_row(ws, eff_row)
@@ -2161,7 +2155,7 @@ def _write_price_adjust_table(
     cell = ws.cell(
         eff_row,
         3,
-        f"                           • 시행 일자 : {_format_korean_effective(effective)}",
+        "(단위: 원, VAT 별도)",
     )
     cell.font = Font(name="맑은 고딕", size=10)
     cell.alignment = Alignment(vertical="center")
@@ -4035,7 +4029,7 @@ def _pi_print_blocks(ws) -> tuple[int, int | None, int | None, int | None, int |
         if table_first is None and "단가 조정" in value:
             table_first = row
             continue
-        if "시행 일자" in value:
+        if "시행 일자" in value or "VAT 별도" in value:
             table_last = row
             continue
         if table_first is None:
@@ -5436,18 +5430,91 @@ def _pi_include_old_price(explicit: bool | None = None) -> bool:
 
 
 def _pi_letter_price_headers(include_old: bool | None = None) -> list[str]:
-    show = _pi_include_old_price(include_old)
-    headers = ["제품명"]
-    if show:
-        headers.append("기존단가")
-    headers.extend(["인상단가", "비고"])
-    return headers
+    del include_old  # 공문 표는 현재 공급가액 대비 인상으로 적는다.
+    return ["품명", "단위", "조정 가격", "적용일자", "비고"]
 
 
-def _pi_price_table_spans(include_old: bool) -> dict[str, tuple[int, int]]:
-    if include_old:
-        return {"제품명": (3, 11), "기존단가": (12, 16), "인상단가": (17, 21), "비고": (22, 27)}
-    return {"제품명": (3, 16), "인상단가": (17, 21), "비고": (22, 27)}
+def _pi_price_table_spans(include_old: bool = True) -> dict[str, tuple[int, int]]:
+    del include_old
+    return {
+        "품명": (3, 9),
+        "단위": (10, 12),
+        "조정 가격": (13, 20),
+        "적용일자": (21, 24),
+        "비고": (25, 27),
+    }
+
+
+def _pi_letter_unit(name: str) -> str:
+    """공문 단가표 단위. 벌크는 kg·liter, 용기는 BT."""
+    text = str(name or "").strip()
+    low = text.lower()
+    if any(tok in text for tok in ("용기검사", "운송", "운반", "장비")):
+        return ""
+    if "bulk" in low:
+        if "liter" in low or "리터" in text:
+            return "liter"
+        return "kg"
+    if re.search(r"\d+(?:\.\d+)?\s*(?:L|kg)\b", text, re.I):
+        return "BT"
+    if any(tok in text for tok in ("LGC", "일반", "UHP", "Mix", "LPG", "C2H2", "NH3")):
+        return "BT"
+    if re.search(r"\b(?:N2|O2|AR|Ar|CO2|H2|He|Air)\b", text):
+        return "BT"
+    return ""
+
+
+def _pi_adjust_price_text(old: object, new: object) -> str:
+    """현재 공급가액 대비 얼마가 올랐는지."""
+    try:
+        diff = int(round(float(new or 0) - float(old or 0)))
+    except (TypeError, ValueError):
+        diff = 0
+    if diff > 0:
+        return f"현재 공급가액 대비 +{diff:,}원 인상"
+    if diff < 0:
+        return f"현재 공급가액 대비 -{abs(diff):,}원 인하"
+    return "현재 공급가액 유지"
+
+
+def _pi_letter_apply_label(effective: str) -> str:
+    """적용일자. 예: 2026년12월1일부."""
+    t = str(effective or "").strip()
+    m = re.match(r"^(\d{4})[-./](\d{1,2})[-./](\d{1,2})", t)
+    if m:
+        y, mo, d = int(m.group(1)), int(m.group(2)), int(m.group(3))
+        return f"{y}년{mo:02d}월{d}일부"
+    m2 = re.search(r"(\d{4})\s*년\s*(\d{1,2})\s*월\s*(\d{1,2})\s*일", t)
+    if m2:
+        y, mo, d = int(m2.group(1)), int(m2.group(2)), int(m2.group(3))
+        return f"{y}년{mo:02d}월{d}일부"
+    if t:
+        return t if t.endswith("부") else f"{t}부"
+    today = date.today()
+    return f"{today.year}년{today.month:02d}월{today.day}일부"
+
+
+def _pi_letter_price_rows(items: list[dict], effective: str) -> list[dict]:
+    """공문·미리보기 단가표 한 줄. 절대 단가 대신 인상액과 적용일을 적는다."""
+    apply = _pi_letter_apply_label(effective)
+    rows = []
+    for it in items or []:
+        name = str(it.get("품목명") or "").strip()
+        if not name:
+            continue
+        new = it.get("인상적용단가")
+        if new is None:
+            new = it.get("인상단가")
+        rows.append(
+            {
+                "품명": name,
+                "단위": _pi_letter_unit(name),
+                "조정 가격": _pi_adjust_price_text(it.get("기존단가"), new),
+                "적용일자": apply,
+                "비고": str(it.get("비고") or ""),
+            }
+        )
+    return rows
 
 
 def _items_df_for_editor(items: list[dict]) -> pd.DataFrame:
@@ -6826,11 +6893,9 @@ def build_letter_pdf(
         if start_y is not None:
             pdf.set_y(start_y)
         headers = _pi_letter_price_headers(show_old_price)
-        if show_old_price:
-            col_w = [usable * 0.34, usable * 0.20, usable * 0.20, usable * 0.26]
-        else:
-            col_w = [usable * 0.46, usable * 0.28, usable * 0.26]
+        col_w = [usable * 0.24, usable * 0.10, usable * 0.36, usable * 0.18, usable * 0.12]
         row_h = 7.0
+        letter_rows = _pi_letter_price_rows(clean, effective)
 
         pdf.set_font("kr", "B", 11)
         pdf.set_text_color(15, 23, 42)
@@ -6848,7 +6913,7 @@ def build_letter_pdf(
         pdf.set_text_color(15, 23, 42)
         pdf.set_font("kr", "", 9)
 
-        for it in clean:
+        for row in letter_rows:
             # 2장에서도 푸터를 침범하지 않도록 페이지 넘김(양식 유지)
             if pdf.get_y() + row_h > content_max:
                 _draw_page_footer()
@@ -6868,21 +6933,19 @@ def build_letter_pdf(
                 pdf.set_text_color(15, 23, 42)
                 pdf.set_font("kr", "", 9)
 
-            vals = [str(it.get("품목명") or "")]
-            if show_old_price:
-                vals.append(f"{float(it.get('기존단가') or 0):,.0f}")
-            vals.extend(
-                [
-                    f"{float(it.get('인상적용단가') or 0):,.0f}",
-                    str(it.get("비고") or ""),
-                ]
-            )
-            aligns = ["C"] * (len(vals) - 1) + ["L"]
+            vals = [row[h] for h in headers]
+            aligns = ["C", "C", "C", "C", "L"]
             pdf.set_x(left)
             for i, v in enumerate(vals):
+                size = 9
+                pdf.set_font("kr", "", size)
+                while v and size > 6 and pdf.get_string_width(v) > col_w[i] - 2:
+                    size -= 0.5
+                    pdf.set_font("kr", "", size)
                 while v and pdf.get_string_width(v) > col_w[i] - 2:
                     v = v[:-1]
                 pdf.cell(col_w[i], row_h, v, border=1, align=aligns[i])
+            pdf.set_font("kr", "", 9)
             pdf.ln(row_h)
 
         pdf.ln(2)
@@ -6891,7 +6954,8 @@ def build_letter_pdf(
         pdf.cell(
             usable,
             6,
-            f"                           • 시행 일자 : {_format_korean_effective(effective)}",
+            "(단위: 원, VAT 별도)",
+            align="R",
             new_x="LMARGIN",
             new_y="NEXT",
         )
@@ -7769,11 +7833,7 @@ def _render_items_table(
     cur_items = st.session_state[editor_key]
     if "pi_include_old_price" not in st.session_state:
         st.session_state["pi_include_old_price"] = True
-    st.checkbox(
-        "기존단가를 단가표에 넣기",
-        key="pi_include_old_price",
-        help="끄면 공문 단가표에서 기존단가 칸이 빠집니다. 여기 표의 기존단가는 그대로 둡니다.",
-    )
+    st.caption("공문 단가표는 현재 공급가액 대비 인상액, 적용일자, 비고로 적습니다.")
     edit_df = _items_df_for_editor(cur_items)
 
     edited = st.data_editor(
@@ -8064,20 +8124,13 @@ def _pi_price_preview_html(
     items: list[dict], effective_s: str, *, include_old: bool | None = None
 ) -> str:
     """인쇄 미리보기 단가표. 품목이 없으면 빈 문자열."""
-    headers = _pi_letter_price_headers(include_old)
+    del include_old
+    headers = _pi_letter_price_headers()
     rows_html = ""
-    for it in items or []:
-        name_raw = str(it.get("품목명") or "").strip()
-        if not name_raw:
-            continue
-        cells = {
-            "제품명": html_lib.escape(name_raw),
-            "기존단가": f"{float(it.get('기존단가') or 0):,.0f}",
-            "인상단가": f"{float(it.get('인상적용단가') or 0):,.0f}",
-            "비고": html_lib.escape(str(it.get("비고") or "")),
-        }
+    for row in _pi_letter_price_rows(items, effective_s):
         rows_html += "<tr>" + "".join(
-            f"<td style='padding:4px 6px;border:1px solid #94A3B8;text-align:center;'>{cells[h]}</td>"
+            "<td style='padding:4px 6px;border:1px solid #94A3B8;text-align:center;'>"
+            f"{html_lib.escape(row[h])}</td>"
             for h in headers
         ) + "</tr>"
     if not rows_html:
@@ -8088,10 +8141,10 @@ def _pi_price_preview_html(
     )
     return (
         "<div style='font-weight:700;text-align:center;font-size:15px;'>단가 조정 내용</div>"
-        "<table style='width:100%;border-collapse:collapse;margin-top:6px;font-size:13px;'>"
+        "<div style='text-align:right;font-size:12px;margin-top:4px;'>(단위: 원, VAT 별도)</div>"
+        "<table style='width:100%;border-collapse:collapse;margin-top:4px;font-size:13px;'>"
         f"<thead><tr style='background:#0F766E;color:#fff;'>{head}</tr></thead>"
         f"<tbody>{rows_html}</tbody></table>"
-        f"<div style='margin-top:8px;font-size:14px;'>• 시행 일자 : {html_lib.escape(_format_korean_effective(effective_s))}</div>"
     )
 
 
