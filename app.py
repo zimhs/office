@@ -525,7 +525,7 @@ def inject_custom_css():
             }
             .tab2-corp-grid .row {
                 display: grid;
-                grid-template-columns: 7.2rem minmax(0, 1fr);
+                grid-template-columns: 9.4rem minmax(0, 1fr);
                 gap: 6px 14px;
                 padding: 8px 0;
                 border-bottom: 1px solid #243044;
@@ -3547,6 +3547,429 @@ def _opendart_company_rest(api_key: str, corp_code: str):
     if str(data.get("status") or "") in ("000", "0", ""):
         return data
     return None
+
+
+def _biz_no_digits(value) -> str:
+    digits = re.sub(r"\D", "", str(value or ""))
+    return digits if len(digits) == 10 else ""
+
+
+def _fmt_public_won(value) -> str:
+    """원 단위 숫자를 14억 3,499만 원 형태로 바꾼다."""
+    try:
+        amount = int(str(value).replace(",", "").strip())
+    except (TypeError, ValueError):
+        return ""
+    if amount == 0:
+        return ""
+    sign = "-" if amount < 0 else ""
+    amount = abs(amount)
+    eok, rest = divmod(amount, 100_000_000)
+    man, won = divmod(rest, 10_000)
+    parts = []
+    if eok:
+        parts.append(f"{eok:,}억")
+    if man:
+        parts.append(f"{man:,}만")
+    if won and not eok and not man:
+        parts.append(f"{won:,}")
+    if not parts:
+        return ""
+    return sign + " ".join(parts) + " 원"
+
+
+def _public_items(payload):
+    if not isinstance(payload, dict):
+        return []
+    body = payload.get("body")
+    if not isinstance(body, dict):
+        response = payload.get("response")
+        body = response.get("body") if isinstance(response, dict) else None
+    if not isinstance(body, dict):
+        return []
+    items = body.get("items")
+    if isinstance(items, dict):
+        items = items.get("item")
+    if isinstance(items, dict):
+        return [items]
+    if isinstance(items, list):
+        return [it for it in items if isinstance(it, dict)]
+    return []
+
+
+def _public_api_get(url, params, api_key, timeout=8):
+    """공공데이터 조회. 키는 호출에만 쓰고 응답에는 남기지 않는다."""
+    raw_key = str(api_key or "").strip()
+    if not raw_key:
+        return None, "공공데이터 키 없음"
+    decoded = urllib.parse.unquote(raw_key)
+    keys = [decoded]
+    encoded = urllib.parse.quote(decoded, safe="")
+    if encoded != decoded:
+        keys.append(encoded)
+    last_err = ""
+    for key in keys:
+        query = dict(params or {})
+        query["serviceKey"] = key
+        try:
+            response = requests.get(
+                url,
+                params=query,
+                headers={"User-Agent": "Mozilla/5.0 (compatible; office-dashboard/1.0)"},
+                timeout=(3, timeout),
+            )
+        except Exception as exc:
+            return None, str(exc)
+        text = response.text or ""
+        if "SERVICE_KEY_IS_NOT_REGISTERED_ERROR" in text or "등록되지 않은 서비스키" in text:
+            last_err = "등록되지 않은 서비스키"
+            continue
+        if response.status_code != 200:
+            return None, f"HTTP {response.status_code}"
+        stripped = text.lstrip()
+        if stripped.startswith("{") or stripped.startswith("["):
+            try:
+                return json.loads(text), ""
+            except Exception:
+                return None, "JSON 해석 실패"
+        try:
+            import xml.etree.ElementTree as ET
+
+            root = ET.fromstring(text)
+        except Exception:
+            return None, "XML 해석 실패"
+        err = root.findtext(".//errMsg") or root.findtext(".//returnAuthMsg") or ""
+        if err:
+            return None, err
+        items = []
+        for node in root.findall(".//item"):
+            items.append({child.tag: (child.text or "") for child in list(node)})
+        return {"response": {"body": {"items": {"item": items}}}}, ""
+    return None, last_err or "공공데이터 조회 실패"
+
+
+def lookup_address_book_company(company_name, cache_dir=None):
+    """주소록에서 상호·대표·사업자번호·주소·전화를 찾는다. 거래처 분석 카드 전용."""
+    empty = {"name": "", "legal_name": "", "ceo": "", "biz_no": "", "address": "", "tel": ""}
+    path = os.path.join(cache_dir or CACHE_DIR, "address.csv")
+    if not company_name or not os.path.isfile(path):
+        return empty
+    try:
+        with open(path, "rb") as fh:
+            raw = fh.read()
+        frame = _dataframe_from_address_bytes(raw)
+    except Exception:
+        return empty
+    if frame is None or frame.empty:
+        return empty
+
+    def _col(*names):
+        cols = {str(c).strip(): c for c in frame.columns}
+        for name in names:
+            if name in cols:
+                return cols[name]
+        return None
+
+    name_cols = [c for c in (_col("사업체명"), _col("상호"), _col("거래처")) if c is not None]
+    if not name_cols:
+        return empty
+    ceo_col = _col("대표자", "대표자명")
+    biz_col = _col("사업자번호", "사업자등록번호")
+    addr_col = _col("주소")
+    tel_col = _col("전화번호", "전화")
+    want = _normalize_client_name_for_address(company_name)
+    if not want:
+        return empty
+
+    def _cell(row, col):
+        if col is None:
+            return ""
+        val = row.get(col)
+        text = "" if val is None else str(val).strip()
+        return "" if text.lower() in ("nan", "none", "-") else text
+
+    hits = []
+    for _, row in frame.iterrows():
+        names = [_cell(row, col) for col in name_cols]
+        norms = [_normalize_client_name_for_address(n) for n in names if n]
+        if want in norms or any(n == want for n in norms):
+            hits.append(row)
+    if not hits:
+        partial = []
+        for _, row in frame.iterrows():
+            names = [_cell(row, col) for col in name_cols]
+            norms = [_normalize_client_name_for_address(n) for n in names if n]
+            if any(n and (want in n or n in want) and min(len(want), len(n)) >= 2 for n in norms):
+                partial.append(row)
+        if len(partial) == 1:
+            hits = partial
+    if not hits:
+        return empty
+    row = hits[0]
+    legal = _cell(row, _col("상호")) or _cell(row, _col("사업체명")) or str(company_name)
+    return {
+        "name": _cell(row, _col("사업체명")) or legal,
+        "legal_name": legal,
+        "ceo": _cell(row, ceo_col),
+        "biz_no": _biz_no_digits(_cell(row, biz_col)),
+        "address": _cell(row, addr_col),
+        "tel": _cell(row, tel_col),
+    }
+
+
+def _loc_tokens_for_match(address) -> list:
+    text = str(address or "")
+    tokens = []
+    for part in re.findall(r"[가-힣0-9]+", text):
+        if part.endswith(("시", "군", "구")) and len(part) >= 2:
+            tokens.append(part)
+        elif part.endswith(("로", "길")) and len(part) >= 3:
+            tokens.append(part)
+    return tokens
+
+
+def _parse_saramin_company_metrics(page_text) -> dict:
+    text = " ".join(str(page_text or "").split())
+    out = {"revenue": "", "ceo": "", "address": "", "nice": "NICE" in text}
+    m = re.search(r"([0-9][0-9,억만\s]*원)\s*매출액", text)
+    if m:
+        out["revenue"] = m.group(1).strip()
+    m = re.search(r"대표자명\s+(\S+)", text)
+    if m:
+        out["ceo"] = m.group(1).strip()
+    m = re.search(r"주소\s+(.+?)\s+지도보기", text)
+    if m:
+        out["address"] = m.group(1).strip()
+    return out
+
+
+def _saramin_revenue_fallback(company_names, ceo, address):
+    """공식 재무제표가 없을 때, 대표·주소가 맞는 사람인 공개 매출만 가져온다."""
+    headers = {"User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36"}
+    want_ceo = str(ceo or "").strip()
+    loc = _loc_tokens_for_match(address)
+    want_names = []
+    for name in company_names:
+        norm = _normalize_client_name_for_address(name)
+        if norm and norm not in want_names:
+            want_names.append(norm)
+    seen = set()
+    links = []
+    queries = []
+    for name in company_names:
+        name = str(name or "").strip()
+        short = _normalize_client_name_for_address(name)
+        for q in (short, name):
+            if q and q not in queries:
+                queries.append(q)
+    for name in queries:
+        try:
+            url = "https://www.saramin.co.kr/zf_user/search/company?searchword=" + urllib.parse.quote(name)
+            response = requests.get(url, headers=headers, timeout=6)
+            if response.status_code != 200:
+                continue
+            soup = BeautifulSoup(response.text, "html.parser")
+        except Exception:
+            continue
+        for anchor in soup.select('a[href*="company-info/view"]'):
+            href = str(anchor.get("href") or "")
+            label = _normalize_client_name_for_address(anchor.get_text(" ", strip=True))
+            if "view-inner" in href or "csn=" not in href:
+                continue
+            if want_names and label and not any(w in label or label in w for w in want_names):
+                continue
+            if href.startswith("/"):
+                href = "https://www.saramin.co.kr" + href
+            if href in seen:
+                continue
+            seen.add(href)
+            links.append(href)
+            if len(links) >= 12:
+                break
+        if len(links) >= 12:
+            break
+    for href in links[:12]:
+        try:
+            response = requests.get(href, headers=headers, timeout=6)
+            if response.status_code != 200:
+                continue
+            soup = BeautifulSoup(response.text, "html.parser")
+            parsed = _parse_saramin_company_metrics(" ".join(soup.stripped_strings))
+        except Exception:
+            continue
+        if not parsed.get("revenue") or not parsed.get("nice"):
+            continue
+        if want_ceo and parsed.get("ceo") and parsed.get("ceo") != want_ceo:
+            continue
+        page_addr = parsed.get("address") or ""
+        if loc and not any(tok in page_addr for tok in loc):
+            continue
+        if not want_ceo and not loc:
+            continue
+        return {
+            "revenue": parsed["revenue"],
+            "source": "NICE평가정보",
+            "url": href,
+        }
+    return {}
+
+
+def _fetch_company_indicators(company_name, biz_no="", address="", ceo="", api_key="", _cache_v=1):
+    """국민연금·고용보험·재무·창업기업 인증. 거래처 분석 카드에서만 호출한다."""
+    book = lookup_address_book_company(company_name)
+    biz = _biz_no_digits(biz_no) or book.get("biz_no") or ""
+    legal = book.get("legal_name") or str(company_name or "")
+    ceo_name = str(ceo or "").strip() or book.get("ceo") or ""
+    addr = str(address or "").strip() or book.get("address") or ""
+    out = {
+        "biz_no": biz,
+        "ceo": ceo_name,
+        "tel": book.get("tel") or "",
+        "revenue": "",
+        "revenue_source": "",
+        "profit": "",
+        "nps_count": "",
+        "nps_month": "",
+        "employ_count": "",
+        "cert": "",
+        "error": "",
+    }
+    if not biz:
+        out["error"] = "주소록에 사업자번호가 없어 주요 지표를 조회하지 못했습니다."
+        return out
+    if not str(api_key or "").strip():
+        out["error"] = "공공데이터 키가 없어 주요 지표를 조회하지 못했습니다."
+        return out
+
+    employ, employ_err = _public_api_get(
+        "https://apis.data.go.kr/B490001/gySjbPstateInfoService/getGySjBoheomBsshItem",
+        {"v_saeopjaDrno": biz, "opaBoheomFg": "2", "pageNo": "1", "numOfRows": "10"},
+        api_key,
+    )
+    employ_items = _public_items(employ)
+    if employ_items:
+        row = employ_items[0]
+        count = str(row.get("sangsiInwonCnt") or "").strip()
+        if count:
+            out["employ_count"] = count
+        if row.get("addr"):
+            addr = addr or str(row.get("addr"))
+    elif employ_err:
+        out["error"] = employ_err
+
+    startup, _startup_err = _public_api_get(
+        "https://apis.data.go.kr/B552735/kisedCertService01/getCorporateInformation01",
+        {
+            "page": "1",
+            "perPage": "5",
+            "returnType": "json",
+            "cond[brno::EQ]": biz,
+        },
+        api_key,
+    )
+    corp_no = ""
+    if isinstance(startup, dict):
+        rows = startup.get("data") if isinstance(startup.get("data"), list) else []
+        if rows and isinstance(rows[0], dict):
+            row = rows[0]
+            corp_no = re.sub(r"\D", "", str(row.get("crno") or ""))
+            expr = re.sub(r"\D", "", str(row.get("confmdoc_expr_dt") or ""))
+            if len(expr) >= 6:
+                out["cert"] = f"창업기업 (~{expr[:4]}.{expr[4:6]})"
+            elif row.get("ntrp_nm"):
+                out["cert"] = "창업기업"
+
+    search_name = re.sub(r"주식회사|\(주\)|㈜", "", legal).strip() or legal
+    nps, _nps_err = _public_api_get(
+        "https://apis.data.go.kr/B552015/NpsBplcInfoInqireServiceV2/getBassInfoSearchV2",
+        {
+            "wkplNm": search_name,
+            "bzowrRgstNo": biz[:6],
+            "pageNo": "1",
+            "numOfRows": "20",
+            "dataType": "json",
+        },
+        api_key,
+    )
+    nps_items = _public_items(nps)
+    want_name = _normalize_client_name_for_address(legal)
+    loc = _loc_tokens_for_match(addr)
+    picked = None
+    for item in nps_items:
+        item_name = _normalize_client_name_for_address(item.get("wkplNm"))
+        item_addr = str(item.get("wkplRoadNmDtlAddr") or "")
+        if want_name and item_name and want_name not in item_name and item_name not in want_name:
+            continue
+        if loc and item_addr and not any(tok in item_addr for tok in loc):
+            continue
+        if picked is None or str(item.get("dataCrtYm") or "") > str(picked.get("dataCrtYm") or ""):
+            picked = item
+    if picked and picked.get("seq") is not None:
+        detail, _detail_err = _public_api_get(
+            "https://apis.data.go.kr/B552015/NpsBplcInfoInqireServiceV2/getDetailInfoSearchV2",
+            {
+                "seq": str(picked.get("seq")),
+                "pageNo": "1",
+                "numOfRows": "5",
+                "dataType": "json",
+            },
+            api_key,
+        )
+        detail_items = _public_items(detail)
+        if detail_items:
+            count = detail_items[0].get("jnngpCnt")
+            if count is not None and str(count).strip() != "":
+                out["nps_count"] = str(count).strip()
+                month = re.sub(r"\D", "", str(picked.get("dataCrtYm") or ""))
+                if len(month) == 6:
+                    out["nps_month"] = f"{month[:4]}.{month[4:]}"
+
+    if len(corp_no) == 13:
+        this_year = datetime.date.today().year
+        for year in (this_year - 1, this_year - 2, this_year - 3):
+            finance, _fin_err = _public_api_get(
+                "https://apis.data.go.kr/1160100/service/GetFinaStatInfoService_V2/getSummFinaStat_V2",
+                {
+                    "pageNo": "1",
+                    "numOfRows": "10",
+                    "resultType": "json",
+                    "crno": corp_no,
+                    "bizYear": str(year),
+                },
+                api_key,
+            )
+            rows = _public_items(finance)
+            if not rows:
+                continue
+            separate = [r for r in rows if str(r.get("fnclDcd") or "") == "120"]
+            row = (separate or rows)[0]
+            revenue = _fmt_public_won(row.get("enpSaleAmt"))
+            profit = _fmt_public_won(row.get("enpBzopPft"))
+            if revenue:
+                out["revenue"] = revenue
+                out["revenue_source"] = f"금융위원회 {year}"
+            if profit:
+                out["profit"] = profit
+            if revenue or profit:
+                break
+
+    if not out["revenue"]:
+        nice = _saramin_revenue_fallback(
+            [search_name, legal, str(company_name or "")],
+            ceo_name,
+            addr or book.get("address") or "",
+        )
+        if nice.get("revenue"):
+            out["revenue"] = nice["revenue"]
+            out["revenue_source"] = "NICE평가정보"
+    return out
+
+
+@st.cache_data(ttl=86400, show_spinner=False, max_entries=80)
+def fetch_company_indicators(company_name, biz_no="", address="", ceo="", api_key="", _cache_v=1):
+    return _fetch_company_indicators(
+        company_name, biz_no=biz_no, address=address, ceo=ceo, api_key=api_key, _cache_v=_cache_v
+    )
 
 
 @st.cache_data(show_spinner=False, max_entries=100)
@@ -6659,7 +7082,12 @@ def _tab2_refresh_corp() -> None:
     st.session_state.pop("_opendart_last_error", None)
     st.session_state.pop("_tab2_corp_memo", None)
     st.session_state.pop("_tab2_factory_memo", None)
+    st.session_state.pop("_tab2_indicator_memo", None)
     st.session_state.pop("_tab2_force_audit_parse", None)
+    try:
+        fetch_company_indicators.clear()
+    except Exception:
+        pass
     _api_clear_soft_block("dart_is_blocked", "factory_is_blocked")
 
 
@@ -20571,6 +20999,36 @@ def _dash_filter_and_tabs_fragment() -> None:
                             if not isinstance(_f_info, dict):
                                 _f_info = {"ok": False, "error": "공장등록 조회 실패"}
 
+                            _book = lookup_address_book_company(_corp_query_name)
+                            _ind_key = (
+                                str(_corp_query_name),
+                                str(_book.get("biz_no") or ""),
+                                str(_addr_for_lookup or ""),
+                                str(_load_factory_api_key() or ""),
+                            )
+                            _ind_memo = st.session_state.get("_tab2_indicator_memo")
+                            if (
+                                isinstance(_ind_memo, dict)
+                                and _ind_memo.get("key") == _ind_key
+                                and isinstance(_ind_memo.get("info"), dict)
+                            ):
+                                _ind = dict(_ind_memo["info"])
+                            else:
+                                with st.spinner("주요 지표 조회 중…"):
+                                    _ind = fetch_company_indicators(
+                                        _corp_query_name,
+                                        biz_no=_book.get("biz_no") or "",
+                                        address=_addr_for_lookup or _book.get("address") or "",
+                                        ceo=_book.get("ceo") or "",
+                                        api_key=_load_factory_api_key(),
+                                    )
+                                st.session_state["_tab2_indicator_memo"] = {
+                                    "key": _ind_key,
+                                    "info": dict(_ind) if isinstance(_ind, dict) else {},
+                                }
+                            if not isinstance(_ind, dict):
+                                _ind = {}
+
                             def _corp_val(*vals):
                                 for v in vals:
                                     s = str(v or "").strip()
@@ -20579,6 +21037,7 @@ def _dash_filter_and_tabs_fragment() -> None:
                                 return ""
 
                             _ceo = _corp_val(
+                                _book.get("ceo"),
                                 c_info.get("ceo"),
                                 _f_info.get("ceo"),
                                 (_audit_sum or {}).get("ceo_note"),
@@ -20594,14 +21053,14 @@ def _dash_filter_and_tabs_fragment() -> None:
                                 (_audit_sum or {}).get("hq"),
                             )
                             _product = _corp_val(_f_info.get("product"))
-                            _tel = _corp_val(_f_info.get("tel"))
+                            _tel = _corp_val(_f_info.get("tel"), _book.get("tel"), _ind.get("tel"))
                             _hp = _corp_val(_f_info.get("homepage"))
                             if _hp and not _hp.startswith("http"):
                                 _hp_href = "https://" + _hp
                             else:
                                 _hp_href = _hp
-                            _rev = _corp_val(c_info.get("revenue")) or "정보 없음"
-                            _prf = _corp_val(c_info.get("profit")) or "정보 없음"
+                            _rev = _corp_val(c_info.get("revenue"), _ind.get("revenue")) or "정보 없음"
+                            _prf = _corp_val(c_info.get("profit"), _ind.get("profit")) or "정보 없음"
                             _op = _corp_val((_audit_sum or {}).get("opinion"))
                             _op_color = {
                                 "적정의견": "#166534",
@@ -20646,10 +21105,23 @@ def _dash_filter_and_tabs_fragment() -> None:
                                     ),
                                 ),
                             ]
+                            _rev_label = "매출액"
+                            if _ind.get("revenue_source") and _rev == _ind.get("revenue"):
+                                _rev_label = f"매출액 ({_ind.get('revenue_source')})"
                             _rows_fin = [
-                                ("매출액", html.escape(_rev)),
+                                (_rev_label, html.escape(_rev)),
                                 ("영업이익", html.escape(_prf)),
                             ]
+                            _rows_ind = []
+                            if _ind.get("nps_count"):
+                                _nps_label = "국민연금 가입자"
+                                if _ind.get("nps_month"):
+                                    _nps_label = f"국민연금 가입자 ({_ind.get('nps_month')})"
+                                _rows_ind.append((_nps_label, html.escape(f"{_ind.get('nps_count')}명")))
+                            if _ind.get("employ_count"):
+                                _rows_ind.append(("고용보험 인원", html.escape(f"{_ind.get('employ_count')}명")))
+                            if _ind.get("cert"):
+                                _rows_ind.append(("인증", html.escape(str(_ind.get("cert")))))
                             _rows_fac = []
                             if _f_info.get("ok"):
                                 for lab, key in (
@@ -20709,6 +21181,20 @@ def _dash_filter_and_tabs_fragment() -> None:
                                     '<div style="font-size:14px;color:#475569;line-height:1.45;">최근 감사보고서 공시 없음</div></div>'
                                 )
 
+                            _ind_html = ""
+                            if _rows_ind:
+                                _ind_html = (
+                                    '<div class="tab2-corp-sec"><div class="sec-title">주요 지표</div>'
+                                    + _grid_html(_rows_ind)
+                                    + "</div>"
+                                )
+                            elif _ind.get("error"):
+                                _ind_html = (
+                                    '<div class="tab2-corp-sec"><div class="sec-title">주요 지표</div>'
+                                    f'<div style="font-size:14px;color:#475569;line-height:1.45;">{html.escape(str(_ind.get("error")))}'
+                                    "</div></div>"
+                                )
+
                             _fac_html = ""
                             if _rows_fac:
                                 _fac_html = (
@@ -20728,6 +21214,10 @@ def _dash_filter_and_tabs_fragment() -> None:
                                 _src_bits.append(str(c_info.get("source")))
                             if _f_info.get("ok"):
                                 _src_bits.append("팩토리온")
+                            if _ind.get("nps_count") or _ind.get("employ_count") or _ind.get("cert"):
+                                _src_bits.append("공공데이터")
+                            if _ind.get("revenue_source"):
+                                _src_bits.append(str(_ind.get("revenue_source")))
                             if _ccode:
                                 _src_bits.append(f"기업코드 {_ccode}")
                             if _matched and str(_matched) != str(_corp_query_name):
@@ -20744,6 +21234,7 @@ def _dash_filter_and_tabs_fragment() -> None:
                                 f'<div class="tab2-corp-meta">{html.escape(_src_line)}</div>'
                                 '<div class="sec-title">기본 · 재무</div>'
                                 f"{_grid_html(_rows_basic + _rows_fin)}"
+                                f"{_ind_html}"
                                 f"{_fac_html}"
                                 f"{_audit_html}"
                                 "</div>"
