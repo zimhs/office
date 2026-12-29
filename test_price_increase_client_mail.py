@@ -351,11 +351,14 @@ def test_finish_mail_send_stays_on_compose():
         "pi_left_opened": True,
         "pi_mail_draft": {"to": "a@b.com"},
     }
-    with mock.patch.object(m.st, "session_state", ss):
+    with mock.patch.object(m.st, "session_state", ss), mock.patch.object(
+        m, "_pi_rerun_mail_fragment"
+    ) as rerun_mail:
         m._finish_pi_mail_send(ok=True, msg="발송 완료", to_addr="a@b.com")
         assert ss["pi_left_mode"] == "mail"
         assert ss["pi_keep_mail_after_send"] is True
         assert ss["pi_send_flash"]["ok"] is True
+        rerun_mail.assert_called_once()
         assert m._pi_consume_left_nav_block() is True
         ss["pi_left_mode"] = "summary"
         m._ensure_mail_compose_first_screen({})
@@ -2477,6 +2480,12 @@ def test_single_compose_can_hand_mail_to_bulk_send():
     assert "일괄 발송으로 넘기기" in compose
     assert "bulk_custom_mail_payload" in compose
     assert 'pi_bulk_open_tab' in compose
+    transfer = compose.split('key="pi_mail_to_bulk"', 1)[1].split("_pi_nav_blocked_now", 1)[0]
+    assert "_pi_rerun_mail_fragment()" in transfer
+    assert "_pi_rerun(full=True)" not in transfer
+    finish = src.split("def _finish_pi_mail_send", 1)[1].split("\ndef ", 1)[0]
+    assert "_pi_rerun_mail_fragment()" in finish
+    assert "st.rerun()" not in finish
     bulk = src.split("with tab_bulk:", 1)[1].split("with tab_hold:", 1)[0]
     assert "_render_bulk_single_mail_preview" in bulk
     assert "개별 발송 내용" in bulk
