@@ -31,6 +31,8 @@ from price_increase_tab import (
     bulk_custom_mail_payload,
     bulk_letter_choice_payload,
     bulk_letter_pdf_ready,
+    bulk_typed_client_email,
+    save_bulk_unregistered_emails,
     join_recipient_emails,
     merge_keep_manual_emails,
     remove_email_addr,
@@ -2501,7 +2503,44 @@ def test_single_compose_can_hand_mail_to_bulk_send():
     assert "첨부할 공문을 지정하세요" in src
     assert "공문 PDF 파일" in src
     assert "letter_pick.get(\"attach_letter\")" in bulk
+    assert "save_bulk_unregistered_emails" in bulk
+    assert "미등록이면 주소를 적습니다" in bulk
+    assert "이메일 칸에 주소를 적으면 거래처에 저장됩니다" in bulk
     assert '_pi_click_inner_tab("일괄발송"' in src
+
+
+def test_bulk_unregistered_email_is_saved_to_client():
+    import os
+    import tempfile
+    from unittest import mock
+
+    import price_increase_tab as m
+
+    folder = tempfile.mkdtemp()
+    path = os.path.join(folder, "mail_contacts.csv")
+    mail_df = pd.DataFrame(
+        [{"거래처": "이미등록", "이메일": "kept@example.com", "비고": ""}]
+    )
+    rows = pd.DataFrame(
+        [
+            {"거래처": "미등록상사", "이메일": "new@example.com"},
+            {"거래처": "빈칸상사", "이메일": "(미등록)"},
+            {"거래처": "이미등록", "이메일": "changed@example.com"},
+            {"거래처": "잘못된상사", "이메일": "주소아님"},
+        ]
+    )
+    with mock.patch.object(m, "PI_MAIL_CSV", path):
+        saved_df, saved = save_bulk_unregistered_emails(rows, mail_df)
+    assert saved == ["미등록상사"]
+    assert bulk_typed_client_email("(미등록)") == ""
+    assert bulk_typed_client_email("담당 new@example.com") == "new@example.com"
+    loaded = pd.read_csv(path)
+    by_client = dict(zip(loaded["거래처"], loaded["이메일"]))
+    assert by_client["미등록상사"] == "new@example.com"
+    assert by_client["이미등록"] == "kept@example.com"
+    assert "빈칸상사" not in by_client
+    assert "잘못된상사" not in by_client
+    assert lookup_email_with_meta("미등록상사", saved_df)[0] == "new@example.com"
 
 
 def test_bulk_letter_pdf_needs_a_designated_letter_or_file():
