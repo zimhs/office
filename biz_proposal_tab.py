@@ -201,12 +201,48 @@ def _year_files(year: int) -> list[Path]:
     return sorted(SALES_DIR.glob(f"{int(year)}[0-1][0-9].csv"))
 
 
+def _header_row(path: Path) -> int:
+    """열 이름이 있는 줄. ERP 원본은 제목·일자 안내가 그 위에 몇 줄 붙는다."""
+    with path.open(encoding="utf-8-sig") as handle:
+        for index, line in enumerate(handle):
+            if index >= 30:
+                break
+            cells = {cell.strip().strip('"').strip() for cell in line.split(",")}
+            if {"거래처", "품목명"} <= cells:
+                return index
+    return 0
+
+
+def _sales_stamp() -> tuple[tuple[str, int, int], ...]:
+    if not SALES_DIR.is_dir():
+        return ()
+    stamp = []
+    for path in sorted(SALES_DIR.glob("*.csv")):
+        info = path.stat()
+        stamp.append((path.name, info.st_mtime_ns, info.st_size))
+    return tuple(stamp)
+
+
+_loaded_sales_stamp: tuple[tuple[str, int, int], ...] | None = None
+
+
+def _drop_stale_sales() -> None:
+    """매출 파일이 바뀌면 기억해 둔 집계를 버린다."""
+    global _loaded_sales_stamp
+    stamp = _sales_stamp()
+    if stamp == _loaded_sales_stamp:
+        return
+    for cached in (load_year, _client_bulk_index, _raw_won_index, _client_item_won):
+        cached.cache_clear()
+    _loaded_sales_stamp = stamp
+
+
 @lru_cache(maxsize=8)
 def load_year(year: int) -> pd.DataFrame:
     """날짜가 있는 매출만. 합계액이 있으면 부가세 포함, 없으면 매출액×1.1."""
     frames: list[pd.DataFrame] = []
     for path in _year_files(year):
-        frame = pd.read_csv(path, encoding="utf-8-sig")
+        frame = pd.read_csv(path, encoding="utf-8-sig", skiprows=_header_row(path))
         frame.columns = frame.columns.astype(str).str.strip()
         if "거래처" not in frame.columns or "품목명" not in frame.columns:
             continue
@@ -3012,7 +3048,7 @@ _PREVIEW_REV = 3
 
 
 def _preview_token(specs: list[dict]) -> str:
-    return json.dumps({"rev": _PREVIEW_REV, "specs": specs}, ensure_ascii=False, sort_keys=True)
+    return json.dumps({"rev": _PREVIEW_REV, "sales": _sales_stamp(), "specs": specs}, ensure_ascii=False, sort_keys=True)
 
 
 def _restore_preview_slide(deck: Path, page: int) -> None:
@@ -3154,6 +3190,7 @@ def _show_page_preview(page: int) -> None:
 @st.fragment
 def render_biz_proposal_tab(_sales_df: pd.DataFrame | None = None) -> None:
     """로컬 사업계획서. 16페이지가 각각 방이고, 저장은 그 페이지만 반영한다."""
+    _drop_stale_sales()
     st.markdown("##### 사업계획서")
     st.caption("가스코아산은 아산, 그 외는 화성입니다. 금액은 부가세 포함이고, 월은 그 달까지의 실적입니다. 4페이지 2026년은 목표라서 고칠 수 있습니다. 저장 파일은 26년 사업계획서.pptx이고, 같은 파일이 있으면 그 파일에 이어서 넣습니다.")
     page = int(
