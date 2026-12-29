@@ -816,7 +816,37 @@ def test_plan_months_match_the_template_sum():
     assert sum(bp.PLAN_HWA) == 15765
 
 
+def test_sales_with_title_lines_are_counted_and_refresh_on_change():
+    import os
+    import tempfile
+    from unittest.mock import patch
+
+    header = "거래처,매출일,품목명,출고량,매출액,합계액\n"
+    title = ",,거래처 매출내역,,,\n,,일자 : 2026년 11월 1일 ~ 2026년 11월 30일,,,\n,,,,,\n매출구분,,,,,\n"
+    with tempfile.TemporaryDirectory() as td:
+        folder = Path(td)
+        (folder / "202610.csv").write_text(header + '가스코아산(가),10/02,O2,1,"1,000,000","1,100,000"\n', encoding="utf-8-sig")
+        later = folder / "202611.csv"
+        later.write_text(title + header + '가스코아산(가),11/03,O2,1,"2,000,000","2,200,000"\n나상사,11/04,N2,1,"3,000,000","3,300,000"\n', encoding="utf-8-sig")
+        try:
+            with patch.object(bp, "SALES_DIR", folder):
+                bp._drop_stale_sales()
+                won = bp.plant_won(2026, 12)
+                assert won["아산"][10] == 1_100_000
+                assert won["아산"][11] == 2_200_000
+                assert won["화성"][11] == 3_300_000
+                before = bp._preview_token([{"page": 4}])
+                later.write_text(title + header + '나상사,11/04,N2,1,"5,000,000","5,500,000"\n', encoding="utf-8-sig")
+                os.utime(later, ns=(1, 1))
+                bp._drop_stale_sales()
+                assert bp.plant_won(2026, 12)["전체"][11] == 5_500_000
+                assert bp._preview_token([{"page": 4}]) != before
+        finally:
+            bp._drop_stale_sales()
+
+
 if __name__ == "__main__":
+    test_sales_with_title_lines_are_counted_and_refresh_on_change()
     test_sixteen_pages_each_have_a_save_button()
     test_write_package_replaces_the_same_preview_without_a_fixed_temp_name()
     test_plan_months_match_the_template_sum()
