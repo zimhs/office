@@ -2506,6 +2506,7 @@ def test_single_compose_can_hand_mail_to_bulk_send():
     assert "save_bulk_unregistered_emails" in bulk
     assert "미등록이면 주소를 적습니다" in bulk
     assert "이메일 칸에 주소를 적으면 거래처에 저장됩니다" in bulk
+    assert "_pi_commit_bulk_email_on_leave" in bulk
     assert '_pi_click_inner_tab("일괄발송"' in src
 
 
@@ -2541,6 +2542,35 @@ def test_bulk_unregistered_email_is_saved_to_client():
     assert "빈칸상사" not in by_client
     assert "잘못된상사" not in by_client
     assert lookup_email_with_meta("미등록상사", saved_df)[0] == "new@example.com"
+
+
+def test_mail_contact_save_mirrors_drive_copy():
+    import os
+    import tempfile
+    from unittest import mock
+
+    import price_increase_tab as m
+
+    folder = tempfile.mkdtemp()
+    cache = os.path.join(folder, "mail_contacts.csv")
+    drive = os.path.join(folder, "drive")
+    os.makedirs(drive)
+    df = pd.DataFrame([{"거래처": "미등록상사", "이메일": "saved@example.com", "비고": ""}])
+    df.to_csv(cache, index=False, encoding="utf-8-sig")
+    with mock.patch(
+        "drive_autoload.resolve_drive_dashboard_copy", return_value=drive
+    ):
+        m._mirror_mail_contacts_to_drive(cache)
+    mirrored = pd.read_csv(os.path.join(drive, "메일연락처.csv"))
+    assert list(mirrored["이메일"]) == ["saved@example.com"]
+
+    other = os.path.join(folder, "other")
+    os.makedirs(other)
+    with mock.patch.object(m, "PI_MAIL_CSV", cache), mock.patch(
+        "drive_autoload.resolve_drive_dashboard_copy", return_value=other
+    ):
+        m.save_mail_contacts(df)
+    assert not os.path.exists(os.path.join(other, "메일연락처.csv"))
 
 
 def test_bulk_letter_pdf_needs_a_designated_letter_or_file():

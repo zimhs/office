@@ -940,6 +940,32 @@ def _normalize_mail_df(df: pd.DataFrame) -> pd.DataFrame:
     return out.reset_index(drop=True)
 
 
+def _mirror_mail_contacts_to_drive(src_path: str) -> None:
+    """맥 Drive 복사본의 메일연락처.csv도 같이 맞춰, 다음 실행 때 옛 파일로 덮이지 않게 한다."""
+    if not src_path or not os.path.isfile(src_path):
+        return
+    try:
+        from drive_autoload import resolve_drive_dashboard_copy
+
+        root = resolve_drive_dashboard_copy()
+    except Exception:
+        return
+    if not root or not os.path.isdir(root):
+        return
+    dst = os.path.join(root, "메일연락처.csv")
+    tmp = dst + ".saving"
+    try:
+        with open(src_path, "rb") as src, open(tmp, "wb") as out:
+            out.write(src.read())
+        os.replace(tmp, dst)
+    except OSError:
+        try:
+            if os.path.exists(tmp):
+                os.remove(tmp)
+        except OSError:
+            pass
+
+
 def save_mail_contacts(df: pd.DataFrame, path: str | None = None) -> None:
     target = path or PI_MAIL_CSV
     _ensure_dirs()
@@ -952,6 +978,9 @@ def save_mail_contacts(df: pd.DataFrame, path: str | None = None) -> None:
         _load_mail_contacts_cached.clear()
     except Exception:
         pass
+    live = os.path.abspath(os.path.join(PI_DIR, "mail_contacts.csv"))
+    if os.path.abspath(target) == live:
+        _mirror_mail_contacts_to_drive(target)
 
 
 def _contact_group_label(name: str) -> str:
@@ -6453,6 +6482,30 @@ def save_bulk_unregistered_emails(
     return base, saved
 
 
+def _pi_commit_bulk_email_on_leave() -> None:
+    """일괄 발송 표에서 메일 칸을 벗어나면 입력값을 먼저 확정한다."""
+    st.components.v1.html(
+        """<script>
+        (function(){
+          try {
+            var doc = window.parent.document;
+            if (doc._piBulkEmailCommit) return;
+            doc._piBulkEmailCommit = true;
+            doc.addEventListener('pointerdown', function(ev) {
+              var ta = doc.querySelector('textarea.gdg-input');
+              if (!ta) return;
+              if (ev.target === ta || ta.contains(ev.target)) return;
+              ta.dispatchEvent(new KeyboardEvent('keydown', {
+                key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true
+              }));
+            }, true);
+          } catch (e) {}
+        })();
+        </script>""",
+        height=0,
+    )
+
+
 def _pi_bulk_source_mail() -> dict:
     """일괄 발송이 보낼 개별 발송 내용. 작성 칸이 있으면 그 값을 쓴다."""
     draft = st.session_state.get("pi_mail_draft")
@@ -10285,6 +10338,7 @@ def render_price_increase_tab(sales_df: pd.DataFrame, latest_update_str: str = "
                 bulk_df["발송"] = True
             # force 플래그는 한 번 반영 후 유지 위해 데이터에만 적용; 위젯 키는 ver로 갱신
 
+            _pi_commit_bulk_email_on_leave()
             edited_bulk = st.data_editor(
                 bulk_df,
                 column_config={
