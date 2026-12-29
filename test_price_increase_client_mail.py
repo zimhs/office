@@ -27,6 +27,8 @@ from price_increase_tab import (
     keep_existing_mail_compose,
     filter_letter_client_names,
     hold_letter_preview_fields,
+    bulk_custom_extra_attachments,
+    bulk_custom_mail_payload,
     join_recipient_emails,
     merge_keep_manual_emails,
     remove_email_addr,
@@ -2445,3 +2447,41 @@ def test_sent_letter_price_fills_months_without_shipment():
     mixed = pd.DataFrame({"거래처": ["한빛가스", "다른가스"]})
     out3 = apply_sent_increase_to_unit_prices(prices, qty, mixed, [2026], months, sent)
     assert "26년 12월" not in out3.columns
+
+
+def test_bulk_custom_mail_keeps_composed_subject_body_and_files():
+    payload = bulk_custom_mail_payload(
+        subject="  (주)신일가스 회사소개서 송부의 건  ",
+        body="안녕하세요, 공급 안내입니다.\n",
+        cc="desk@example.com",
+        attach_letter=False,
+        letter_title="제품가격 조정의 건",
+        letter_body="1. 본문",
+        effective="2026-12-01",
+        source_client="신일가스",
+        extra_files=[("소개서.pdf", b"%PDF-1"), {"name": "빈파일", "data": b""}],
+    )
+    assert payload["subject"] == "(주)신일가스 회사소개서 송부의 건"
+    assert payload["body"] == "안녕하세요, 공급 안내입니다."
+    assert payload["cc"] == "desk@example.com"
+    assert payload["attach_letter"] is False
+    assert bulk_custom_extra_attachments(payload) == [("소개서.pdf", b"%PDF-1")]
+    assert bulk_custom_mail_payload(subject="  ", body="   ") == {}
+
+
+def test_single_compose_can_hand_mail_to_bulk_send():
+    src = open("price_increase_tab.py", encoding="utf-8").read()
+    compose = src.split("def _render_pi_left_mail_compose", 1)[1].split("\ndef ", 1)[0]
+    assert "일괄 발송으로 넘기기" in compose
+    assert "bulk_custom_mail_payload" in compose
+    assert 'pi_bulk_open_tab' in compose
+    bulk = src.split("with tab_bulk:", 1)[1].split("with tab_hold:", 1)[0]
+    assert "_render_bulk_single_mail_preview" in bulk
+    assert "개별 발송 내용" in bulk
+    assert "공통 인상 적용" not in bulk
+    assert "공통 제목" not in bulk
+    assert "공통 시행일" not in bulk
+    assert "개별 발송 내용 일괄 전송" in bulk
+    assert "extra_attachments=custom_extra" in bulk
+    assert bulk.index("_render_bulk_single_mail_preview") < bulk.index("담당자 (필수)")
+    assert '_pi_click_inner_tab("일괄발송"' in src
