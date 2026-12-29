@@ -6307,6 +6307,112 @@ def clear_compose_live(path: str | None = None) -> None:
         return
 
 
+def bulk_custom_mail_payload(
+    *,
+    subject: str,
+    body: str,
+    cc: str = "",
+    attach_letter: bool = False,
+    letter_title: str = "",
+    letter_body: str = "",
+    effective: str = "",
+    source_client: str = "",
+    extra_files: list | None = None,
+) -> dict:
+    """개별 발송에서 쓴 메일을 일괄 발송이 읽을 공통 내용으로 만든다."""
+    subj = str(subject or "").strip()
+    text = _strip_mail_signature(str(body or "")).strip()
+    if not subj and not text:
+        return {}
+    files: list[dict] = []
+    for one in extra_files or []:
+        if isinstance(one, dict):
+            name = str(one.get("name") or "").strip()
+            data = one.get("data")
+        elif isinstance(one, (tuple, list)) and len(one) == 2:
+            name = str(one[0] or "").strip()
+            data = one[1]
+        else:
+            continue
+        if name and isinstance(data, (bytes, bytearray)) and data:
+            files.append({"name": name, "data": bytes(data)})
+    return {
+        "subject": subj,
+        "body": text,
+        "cc": str(cc or "").strip(),
+        "attach_letter": bool(attach_letter),
+        "letter_title": str(letter_title or "").strip(),
+        "letter_body": str(letter_body or ""),
+        "effective": str(effective or "").strip(),
+        "source_client": str(source_client or "").strip(),
+        "extra_files": files,
+    }
+
+
+def bulk_custom_extra_attachments(payload: dict | None) -> list[tuple[str, bytes]]:
+    """일괄 발송에 넘긴 추가 첨부."""
+    out: list[tuple[str, bytes]] = []
+    for one in (payload or {}).get("extra_files") or []:
+        if not isinstance(one, dict):
+            continue
+        name = str(one.get("name") or "").strip()
+        data = one.get("data")
+        if name and isinstance(data, (bytes, bytearray)) and data:
+            out.append((name, bytes(data)))
+    return out
+
+
+def _pi_bulk_source_mail() -> dict:
+    """일괄 발송이 보낼 개별 발송 내용. 작성 칸이 있으면 그 값을 쓴다."""
+    draft = st.session_state.get("pi_mail_draft")
+    draft = dict(draft) if isinstance(draft, dict) else {}
+    subject = str(st.session_state.get("pi_mail_compose_subject") or draft.get("subject") or "").strip()
+    body = _strip_mail_signature(
+        str(st.session_state.get("pi_mail_compose_body") or draft.get("body") or "")
+    )
+    pack = st.session_state.get("_pi_left_pack")
+    pack = dict(pack) if isinstance(pack, dict) else {}
+    attach = st.session_state.get("pi_mail_attach_letter")
+    if attach is None:
+        attach = st.session_state.get("pi_include_letter_body", True)
+    extra = _pi_compose_extra_attachments()
+    return {
+        "subject": subject,
+        "body": body,
+        "cc": str(st.session_state.get("pi_single_cc") or draft.get("cc") or "").strip(),
+        "attach_letter": bool(attach),
+        "letter_title": str(pack.get("title") or "").strip(),
+        "letter_body": str(pack.get("letter_body") or ""),
+        "effective": str(pack.get("effective_s") or "").strip(),
+        "extra_files": [{"name": name, "data": data} for name, data in extra],
+    }
+
+
+def _render_bulk_single_mail_preview() -> dict:
+    """일괄 발송 위쪽에 개별 발송 제목·본문을 보여 준다."""
+    mail = _pi_bulk_source_mail()
+    st.markdown("##### 개별 발송 내용")
+    if not mail["subject"] and not str(mail["body"] or "").strip():
+        st.info("개별 발송에서 메일 제목과 본문을 작성하면 여기에 보입니다.")
+        return mail
+    st.caption("메일 제목")
+    st.text(mail["subject"] or "(제목 없음)")
+    st.caption("메일 본문")
+    st.text(mail["body"] or "(본문 없음)")
+    cc = str(mail.get("cc") or "").strip()
+    if cc and not mail.get("attach_letter"):
+        st.caption(f"참조: {cc}")
+    extras = bulk_custom_extra_attachments(mail)
+    if extras:
+        names = ", ".join(name for name, _ in extras)
+        st.caption(f"추가 첨부 {len(extras)}개 — {names}")
+    if mail.get("attach_letter"):
+        st.caption("공문 PDF도 거래처별로 첨부합니다.")
+    else:
+        st.caption("공문 PDF는 첨부하지 않습니다.")
+    return mail
+
+
 def _remember_mail_compose_text() -> None:
     """지금 칸의 제목·본문을 초안과 파일에 남긴다. 새로고침해도 돌아온다."""
     subj_key = "pi_mail_compose_subject"
@@ -7667,6 +7773,41 @@ def _render_pi_left_mail_compose(*, smtp_cfg: dict) -> None:
             key="pi_mail_inline_send",
             disabled=not can_send,
         )
+    transfer_err = st.session_state.pop("pi_bulk_transfer_error", None)
+    if transfer_err:
+        st.error(str(transfer_err))
+    if st.button(
+        "일괄 발송으로 넘기기",
+        use_container_width=True,
+        key="pi_mail_to_bulk",
+        help="지금 쓴 제목·본문·추가 첨부를 일괄 발송의 공통 메일로 옮깁니다.",
+    ):
+        _remember_mail_compose_text()
+        pack = dict(st.session_state.get("_pi_left_pack") or {})
+        payload = bulk_custom_mail_payload(
+            subject=str(st.session_state.get("pi_mail_compose_subject") or ""),
+            body=str(st.session_state.get("pi_mail_compose_body") or ""),
+            cc=str(st.session_state.get("pi_single_cc") or draft.get("cc") or ""),
+            attach_letter=bool(attach_letter),
+            letter_title=str(pack.get("title") or ""),
+            letter_body=str(pack.get("letter_body") or ""),
+            effective=str(pack.get("effective_s") or ""),
+            source_client=str(pack.get("client") or client or ""),
+            extra_files=extra_files,
+        )
+        if not str(payload.get("subject") or "").strip():
+            st.session_state["pi_bulk_transfer_error"] = "넘길 메일 제목을 입력하세요."
+            st.error("넘길 메일 제목을 입력하세요.")
+        else:
+            st.session_state["pi_bulk_custom_mail"] = payload
+            for stale in (
+                "pi_bulk_custom_subject",
+                "pi_bulk_custom_body",
+                "pi_bulk_custom_attach",
+            ):
+                st.session_state.pop(stale, None)
+            st.session_state["pi_bulk_open_tab"] = True
+            _pi_rerun(full=True)
     if st.session_state.get("_pi_nav_blocked_now"):
         do_final = False
         do_cancel = False
@@ -9908,6 +10049,7 @@ def render_price_increase_tab(sales_df: pd.DataFrame, latest_update_str: str = "
                 _render_pi_left_panel()
     # ── 일괄 발송 (담당자 단위 · 거래처는 한 곳씩 개별 공문) ──
     with tab_bulk:
+        bulk_mail = _render_bulk_single_mail_preview()
         staff_list = list_staff_options(sales_df)
         if not staff_list:
             st.warning("담당자 목록이 없습니다. 매출 데이터를 확인하세요.")
@@ -9922,38 +10064,6 @@ def render_price_increase_tab(sales_df: pd.DataFrame, latest_update_str: str = "
                 placeholder="담당자를 선택하세요",
             ) or ""
         bulk_clients = list_clients_for_staff(sales_df, b_staff) if b_staff else []
-
-        mode_bulk = st.radio(
-            "공통 인상 적용 (표 계산용 · 공문에 %/금액 미표시)",
-            ["퍼센테이지(%)", "인상금액(원)"],
-            horizontal=True,
-            key="pi_bulk_mode",
-        )
-        if _increase_mode_is_pct(mode_bulk):
-            pct_bulk = st.number_input(
-                "공통 적용 퍼센테이지(%)",
-                min_value=0.0,
-                max_value=100.0,
-                value=float(st.session_state.get("pi_global_pct", 5.0)),
-                step=0.5,
-                key="pi_bulk_pct",
-            )
-            amt_bulk = 0.0
-            st.session_state["pi_global_pct"] = pct_bulk
-        else:
-            amt_bulk = st.number_input(
-                "공통 인상금액(원)",
-                min_value=0.0,
-                max_value=1_000_000.0,
-                value=0.0,
-                step=100.0,
-                key="pi_bulk_amt",
-            )
-            pct_bulk = 0.0
-
-        title_bulk = st.text_input("공통 제목", value=_default_letter_title(), key="pi_bulk_title")
-        eff_bulk = st.date_input("공통 시행일", value=date.today().replace(day=1), key="pi_bulk_eff")
-        eff_bulk_s = eff_bulk.strftime("%Y-%m-%d") if hasattr(eff_bulk, "strftime") else str(eff_bulk)
 
         # 담당자 바뀌면 선택 위젯 리셋 → 다시 전체 선택
         prev_staff = st.session_state.get("pi_bulk_staff_prev")
@@ -10038,15 +10148,19 @@ def render_price_increase_tab(sales_df: pd.DataFrame, latest_update_str: str = "
                     + (" …" if len(no_mail) > 8 else "")
                 )
 
+            mail_now = _pi_bulk_source_mail()
+            custom_subject = str(mail_now.get("subject") or "").strip()
             confirm = st.checkbox(
-                f"선택 거래처를 **한 곳씩** 개별 공문으로 발송합니다 ({len(targets)}곳, 되돌릴 수 없음)",
+                f"선택 거래처에 **개별 발송 내용**을 한 곳씩 보냅니다 ({len(targets)}곳, 되돌릴 수 없음)",
                 key="pi_bulk_confirm",
             )
+            if not custom_subject:
+                st.error("개별 발송에서 메일 제목을 입력하세요.")
             if st.button(
-                "📧 담당자 일괄 발송 (거래처별 개별)",
+                "📧 개별 발송 내용 일괄 전송",
                 type="primary",
                 key="pi_bulk_send",
-                disabled=not confirm or targets.empty,
+                disabled=not confirm or targets.empty or not custom_subject,
             ):
                 if not smtp_cfg.get("ready"):
                     st.error("SMTP secrets 미설정")
@@ -10055,56 +10169,65 @@ def render_price_increase_tab(sales_df: pd.DataFrame, latest_update_str: str = "
                     status = st.empty()
                     results: list[str] = []
                     n = len(targets)
+                    body_b = str(mail_now.get("body") or "")
+                    custom_extra = bulk_custom_extra_attachments(mail_now)
+                    custom_attach = bool(mail_now.get("attach_letter"))
+                    custom_cc = cc_for_plain_mail(
+                        str(mail_now.get("cc") or ""),
+                        attach_letter=custom_attach,
+                    )
+                    letter_title = str(mail_now.get("letter_title") or "").strip() or custom_subject
+                    letter_body = str(mail_now.get("letter_body") or "")
+                    letter_eff = str(mail_now.get("effective") or "").strip() or date.today().replace(day=1).strftime("%Y-%m-%d")
+                    letter_paras = (
+                        _body_text_to_paras(letter_body)
+                        if letter_body.strip()
+                        else dict(_DEFAULT_LETTER_PARAS)
+                    )
                     for i, (_, row) in enumerate(targets.iterrows()):
                         cl = str(row["거래처"])
                         em = str(row["이메일"]).strip()
-                        status.info(f"({i + 1}/{n}) **{cl}** 개별 공문 발송 중…")
-                        pdf = latest_unit_prices(sales_df, cl)
-                        items_b = _init_items_from_prices(cl, pdf, 0.0)
-                        if _increase_mode_is_pct(mode_bulk):
-                            items_b = _apply_pct_to_items(items_b, pct_bulk)
-                        else:
-                            items_b = _apply_amount_to_items(items_b, amt_bulk)
-                        body_b = _default_mail_body(cl, eff_bulk_s, items_b)
-                        dl = f"단가인상_{cl}_{date.today().strftime('%Y%m%d')}.pdf"
-                        pdf_b = _build_letter_pdf_bytes(
-                            client=cl,
-                            email=em,
-                            title=title_bulk,
-                            body=body_b,
-                            effective=eff_bulk_s,
-                            contact="031-366-0799",
-                            items=items_b,
-                            letter_paras=dict(_DEFAULT_LETTER_PARAS),
-                        )
+                        status.info(f"({i + 1}/{n}) **{cl}** 개별 발송 중…")
+                        items_b: list[dict] = []
+                        pdf_b = None
+                        dl = ""
+                        letter_kw_b: dict = {}
+                        subject_b = custom_subject
+                        if custom_attach:
+                            price_df_b = latest_unit_prices(sales_df, cl)
+                            items_b = _init_items_from_prices(cl, price_df_b, 0.0)
+                            dl = f"공문_{cl}_{date.today().strftime('%Y%m%d')}.pdf"
+                            letter_kw_b = {
+                                "client": cl,
+                                "email": em,
+                                "title": letter_title,
+                                "body": letter_body,
+                                "effective": letter_eff,
+                                "contact": "031-366-0799",
+                                "items": items_b,
+                                "letter_paras": letter_paras,
+                            }
+                            pdf_b = _build_letter_pdf_bytes(**letter_kw_b)
                         ok, msg = send_mail_smtp(
                             to_addr=em,
-                            subject=title_bulk,
+                            subject=subject_b,
                             body=_with_mail_signature(body_b),
                             attachment_bytes=pdf_b,
-                            attachment_name=dl,
+                            attachment_name=dl or "공문.pdf",
+                            extra_attachments=custom_extra,
+                            cc=custom_cc,
                         )
-                        letter_kw_b = {
-                            "client": cl,
-                            "email": em,
-                            "title": title_bulk,
-                            "body": body_b,
-                            "effective": eff_bulk_s,
-                            "contact": "031-366-0799",
-                            "items": items_b,
-                            "letter_paras": dict(_DEFAULT_LETTER_PARAS),
-                        }
                         append_sent_log(
                             client=cl,
                             email=em,
-                            subject=title_bulk,
+                            subject=subject_b,
                             ok=ok,
                             mode="bulk",
                             staff=b_staff,
                             items=len(items_b),
                             msg=msg,
                             body=_with_mail_signature(body_b),
-                            attach_letter=True,
+                            attach_letter=bool(pdf_b),
                             letter_kwargs=letter_kw_b,
                         )
                         results.append(f"{'✅' if ok else '❌'} {cl}: {msg}")
@@ -10121,6 +10244,8 @@ def render_price_increase_tab(sales_df: pd.DataFrame, latest_update_str: str = "
         _pi_focus_single_tab()
     elif st.session_state.pop("pi_hold_show", None):
         _pi_focus_hold_tab()
+    elif st.session_state.pop("pi_bulk_open_tab", None):
+        _pi_click_inner_tab("일괄발송", nonce=f"bulk-mail:{time.time_ns()}")
 
     # ── 발송 이력 ──
     with tab_hist:
