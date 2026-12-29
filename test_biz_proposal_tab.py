@@ -300,8 +300,8 @@ def test_page8_clients_aggregate_without_changing_the_format(tmp_path: Path | No
     if root.exists():
         shutil.rmtree(root)
     root.mkdir(parents=True)
-    dest = root / "26년 사업계획서.pptx"
-    real = bp.proposal_path(2026)
+    dest = root / "25년 사업계획서.pptx"
+    real = bp.proposal_path(2025)
     before = real.read_bytes() if real is not None and real.is_file() else None
     original = zipfile.ZipFile(template).read("ppt/slides/slide8.xml").decode("utf-8")
     rows = [
@@ -309,7 +309,7 @@ def test_page8_clients_aggregate_without_changing_the_format(tmp_path: Path | No
         {"product": "LO2", "client": "추가거래처", "budget": "1000", "note": "메모"},
         {"product": "LPG", "client": "신규 거래선", "budget": "5000", "note": ""},
     ]
-    bp.save_page(8, 2026, 12, page8_rows=rows, path=dest, template=template)
+    bp.save_page(8, 2025, 12, page8_rows=rows, path=dest, template=template)
     slide8 = zipfile.ZipFile(dest).read("ppt/slides/slide8.xml").decode("utf-8")
     parsed = bp._page8_rows_in(slide8)
     assert [(row["product"], row["client"]) for row in parsed] == [
@@ -318,8 +318,8 @@ def test_page8_clients_aggregate_without_changing_the_format(tmp_path: Path | No
         ("LPG", "신규 거래선"),
     ]
     assert 'rowSpan="2"' in slide8
-    assert bp.client_kg(2025, 12, "태성 EPS", "LCO2") == bp.client_kg(2025, 12, "태성EPS", "LCO2")
-    actual = bp.client_kg(2025, 12, "가스코아산", "LO2")
+    assert bp.client_kg(2024, 12, "태성 EPS", "LCO2") == bp.client_kg(2024, 12, "태성EPS", "LCO2")
+    actual = bp.client_kg(2024, 12, "가스코아산", "LO2")
     assert actual is not None
     assert bp._fmt_int(actual) in slide8
     assert bp._fmt_int(-round(actual)) in slide8
@@ -845,7 +845,7 @@ def test_sales_with_title_lines_are_counted_and_refresh_on_change():
             bp._drop_stale_sales()
 
 
-def test_page8_2027_compares_two_years_in_order_with_the_unit():
+def test_page8_compares_two_years_in_order_with_the_unit():
     import shutil
 
     template = _template()
@@ -853,15 +853,17 @@ def test_page8_2027_compares_two_years_in_order_with_the_unit():
     if root.exists():
         shutil.rmtree(root)
     root.mkdir(parents=True)
-    dest = root / "27년 사업계획서.pptx"
-    bp.save_page(8, 2027, 12, path=dest, template=template)
+    dest = root / "26년 사업계획서.pptx"
+    bp.save_page(8, 2026, 12, path=dest, template=template)
     slide8 = zipfile.ZipFile(dest).read("ppt/slides/slide8.xml").decode("utf-8")
+    assert bp.page8_years(2026) == (2025, 2026)
+    assert bp.page8_years(2027) == (2025, 2026)
     assert bp._page8_is_compare(slide8)
     rows = bp._page8_rows_in(slide8)
     assert rows and {row["product"] for row in rows} <= set(bp.PAGE8_MIN_DIFF)
     for product in bp.PAGE8_MIN_DIFF:
         sizes = [
-            abs(bp._parse_int(bp.page8_compare_figures(2027, 12, product, row["client"])[2]))
+            abs(bp._parse_int(bp.page8_compare_figures(2026, 12, product, row["client"])[2]))
             for row in rows
             if row["product"] == product
         ]
@@ -877,8 +879,8 @@ def test_page8_2027_compares_two_years_in_order_with_the_unit():
     assert bp.page8_kg(2025, 12, "가스텍", "LN2") < bp.client_kg(2025, 12, "가스텍", "LN2")
     # 다시 저장해도 고친 사유와 순서, 단위 한 개를 지킨다.
     rows[0]["note"] = "확인한 사유"
-    bp.save_page(8, 2027, 12, page8_rows=rows, path=dest, template=template)
-    bp.save_page(8, 2027, 12, path=dest, template=template)
+    bp.save_page(8, 2026, 12, page8_rows=rows, path=dest, template=template)
+    bp.save_page(8, 2026, 12, path=dest, template=template)
     again = zipfile.ZipFile(dest).read("ppt/slides/slide8.xml").decode("utf-8")
     assert again.count("(단위 : kg)") == 1
     assert [(row["client"], row["note"]) for row in bp._page8_rows_in(again)] == [(row["client"], row["note"]) for row in rows]
@@ -886,7 +888,7 @@ def test_page8_2027_compares_two_years_in_order_with_the_unit():
 
 
 if __name__ == "__main__":
-    test_page8_2027_compares_two_years_in_order_with_the_unit()
+    test_page8_compares_two_years_in_order_with_the_unit()
     test_sales_with_title_lines_are_counted_and_refresh_on_change()
     test_sixteen_pages_each_have_a_save_button()
     test_write_package_replaces_the_same_preview_without_a_fixed_temp_name()
