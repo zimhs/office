@@ -6406,6 +6406,53 @@ def bulk_letter_pdf_ready(
     return bool(str(letter_label or letter_title or "").strip())
 
 
+def bulk_typed_client_email(value: object) -> str:
+    """일괄 발송 표에 적은 메일. 미등록 표시는 빈 값으로 본다."""
+    text = str(value or "").strip()
+    if not text or text in ("(미등록)", "미등록"):
+        return ""
+    hit = _EMAIL_RE.search(text)
+    return hit.group(0) if hit else ""
+
+
+def save_bulk_unregistered_emails(
+    rows: pd.DataFrame | list[dict] | None,
+    mail_df: pd.DataFrame | None,
+) -> tuple[pd.DataFrame, list[str]]:
+    """일괄 발송에서 미등록 거래처에 적은 메일을 연락처로 저장한다."""
+    base = (
+        mail_df.copy()
+        if isinstance(mail_df, pd.DataFrame)
+        else pd.DataFrame(columns=["거래처", "이메일", "비고"])
+    )
+    if isinstance(rows, pd.DataFrame):
+        records = rows.to_dict("records")
+    elif isinstance(rows, list):
+        records = [row for row in rows if isinstance(row, dict)]
+    else:
+        records = []
+    saved: list[str] = []
+    for row in records:
+        client = str(row.get("거래처") or "").strip()
+        typed = bulk_typed_client_email(row.get("이메일"))
+        if not client or not typed:
+            continue
+        current = lookup_email(client, base)
+        if current:
+            continue
+        try:
+            base = upsert_mail_contact(
+                base,
+                client=client,
+                email=typed,
+                note="일괄발송 입력",
+            )
+        except ValueError:
+            continue
+        saved.append(client)
+    return base, saved
+
+
 def _pi_bulk_source_mail() -> dict:
     """일괄 발송이 보낼 개별 발송 내용. 작성 칸이 있으면 그 값을 쓴다."""
     draft = st.session_state.get("pi_mail_draft")
@@ -10246,7 +10293,10 @@ def render_price_increase_tab(sales_df: pd.DataFrame, latest_update_str: str = "
                         default=True,
                     ),
                     "거래처": st.column_config.TextColumn("거래처", disabled=True),
-                    "이메일": st.column_config.TextColumn("이메일", disabled=True),
+                    "이메일": st.column_config.TextColumn(
+                        "이메일",
+                        help="미등록이면 주소를 적습니다. 적은 메일은 거래처에 저장됩니다.",
+                    ),
                     "유형": st.column_config.TextColumn("유형", disabled=True),
                     "최근발송일": st.column_config.TextColumn("최근발송일", disabled=True),
                     "최근제목": st.column_config.TextColumn("최근제목", disabled=True),
@@ -10255,18 +10305,24 @@ def render_price_increase_tab(sales_df: pd.DataFrame, latest_update_str: str = "
                 use_container_width=True,
                 key=f"pi_bulk_select_v{int(st.session_state.get('pi_bulk_sel_ver', 0))}",
             )
-            # 발송 체크된 곳 — 이메일은 실제 발송 시 검증 (한 거래처씩)
+            mail_df, saved_bulk_emails = save_bulk_unregistered_emails(edited_bulk, mail_df)
+            if saved_bulk_emails:
+                st.session_state["_pi_mail_df_cache"] = mail_df
+                st.caption("거래처에 저장한 메일: " + ", ".join(saved_bulk_emails))
+            # 발송 체크된 곳 — 표에 적은 메일도 발송 대상에 넣는다
             checked = edited_bulk[edited_bulk["발송"] == True].copy()  # noqa: E712
-            has_mail = checked["이메일"].astype(str).str.contains("@", na=False)
-            targets = checked[has_mail]
+            checked["_typed_email"] = checked["이메일"].map(bulk_typed_client_email)
+            has_mail = checked["_typed_email"].astype(str).str.contains("@", na=False)
+            targets = checked[has_mail].copy()
+            targets["이메일"] = targets["_typed_email"]
             no_mail = checked[~has_mail]
             st.caption(
                 f"담당자 **{b_staff}** · 선택 {len(checked)}/{len(bulk_df)}곳 "
                 f"· 발송가능(메일) **{len(targets)}**곳 · 메일미등록 {len(no_mail)}곳"
             )
             if not no_mail.empty:
-                st.warning(
-                    "메일 미등록 거래처는 건너뜁니다: "
+                st.caption(
+                    "메일 미등록 거래처는 이메일 칸에 주소를 적으면 거래처에 저장됩니다: "
                     + ", ".join(no_mail["거래처"].astype(str).head(8).tolist())
                     + (" …" if len(no_mail) > 8 else "")
                 )
