@@ -7778,7 +7778,8 @@ def _finish_pi_mail_send(*, ok: bool, msg: str, to_addr: str) -> None:
     st.session_state["pi_block_left_nav"] = True
     st.session_state["pi_send_lock"] = True
     # 왼쪽 메일 fragment만 돌면 발송 이력 탭이 옛 로그를 유지한다.
-    st.rerun()
+    # 앱 전체는 다시 열지 않고 메일 탭만 갱신한다.
+    _pi_rerun_mail_fragment()
 
 
 def _pi_stay_on_mail_after_send() -> bool:
@@ -7928,7 +7929,7 @@ def _render_pi_left_mail_compose(*, smtp_cfg: dict) -> None:
             ):
                 st.session_state.pop(stale, None)
             st.session_state["pi_bulk_open_tab"] = True
-            _pi_rerun(full=True)
+            _pi_rerun_mail_fragment()
     if st.session_state.get("_pi_nav_blocked_now"):
         do_final = False
         do_cancel = False
