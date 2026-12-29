@@ -845,7 +845,48 @@ def test_sales_with_title_lines_are_counted_and_refresh_on_change():
             bp._drop_stale_sales()
 
 
+def test_page8_2027_compares_two_years_in_order_with_the_unit():
+    import shutil
+
+    template = _template()
+    root = Path("/tmp/biz_proposal_page8_compare")
+    if root.exists():
+        shutil.rmtree(root)
+    root.mkdir(parents=True)
+    dest = root / "27년 사업계획서.pptx"
+    bp.save_page(8, 2027, 12, path=dest, template=template)
+    slide8 = zipfile.ZipFile(dest).read("ppt/slides/slide8.xml").decode("utf-8")
+    assert bp._page8_is_compare(slide8)
+    rows = bp._page8_rows_in(slide8)
+    assert rows and {row["product"] for row in rows} <= set(bp.PAGE8_MIN_DIFF)
+    for product in bp.PAGE8_MIN_DIFF:
+        sizes = [
+            abs(bp._parse_int(bp.page8_compare_figures(2027, 12, product, row["client"])[2]))
+            for row in rows
+            if row["product"] == product
+        ]
+        assert sizes and sizes == sorted(sizes, reverse=True)
+    trs = re.findall(r"<a:tr\b.*?</a:tr>", slide8, flags=re.S)
+    assert bp._row_cell_texts(trs[0])[0] == "📊 2026년 실적 vs 2025년 실적"
+    assert bp._row_cell_texts(trs[1]) == ["품목", "거래처명", "2025년실적", "2026년실적", "증감량", "사유"]
+    assert sum(int(num) for num in re.findall(r'<a:tr h="(\d+)"', slide8)) <= 10811943
+    assert slide8.count("(단위 : kg)") == 1
+    # 같은 업체는 묶고, 이름 일부만 같은 업체는 섞지 않는다.
+    assert bp.page8_kg(2025, 12, "마켓컬리", "LCO2") == bp.page8_kg(2025, 12, "컬리", "LCO2") > 0
+    assert bp.page8_kg(2025, 12, "한국탄산화학", "LCO2") == bp.page8_kg(2025, 12, "한국탄산", "LCO2") > 0
+    assert bp.page8_kg(2025, 12, "가스텍", "LN2") < bp.client_kg(2025, 12, "가스텍", "LN2")
+    # 다시 저장해도 고친 사유와 순서, 단위 한 개를 지킨다.
+    rows[0]["note"] = "확인한 사유"
+    bp.save_page(8, 2027, 12, page8_rows=rows, path=dest, template=template)
+    bp.save_page(8, 2027, 12, path=dest, template=template)
+    again = zipfile.ZipFile(dest).read("ppt/slides/slide8.xml").decode("utf-8")
+    assert again.count("(단위 : kg)") == 1
+    assert [(row["client"], row["note"]) for row in bp._page8_rows_in(again)] == [(row["client"], row["note"]) for row in rows]
+    shutil.rmtree(root)
+
+
 if __name__ == "__main__":
+    test_page8_2027_compares_two_years_in_order_with_the_unit()
     test_sales_with_title_lines_are_counted_and_refresh_on_change()
     test_sixteen_pages_each_have_a_save_button()
     test_write_package_replaces_the_same_preview_without_a_fixed_temp_name()

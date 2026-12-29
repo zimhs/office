@@ -232,7 +232,7 @@ def _drop_stale_sales() -> None:
     stamp = _sales_stamp()
     if stamp == _loaded_sales_stamp:
         return
-    for cached in (load_year, _client_bulk_index, _raw_won_index, _client_item_won):
+    for cached in (load_year, _client_bulk_index, _raw_won_index, _client_item_won, _page8_index):
         cached.cache_clear()
     _loaded_sales_stamp = stamp
 
@@ -1605,6 +1605,176 @@ def page8_figures(year: int, month: int, product: str, client: str, budget_text:
     return actual_txt, budget_txt, delta_txt
 
 
+# 8페이지 실적 비교(27년 사업계획부터). 전전년 실적과 전년 실적의 증감이 큰 순이다.
+PAGE8_COMPARE_FROM = 2027
+PAGE8_MIN_DIFF = {"LO2": 100_000, "LN2": 100_000, "LAR": 100_000, "LCO2": 1_000_000}
+PAGE8_ALIAS = {
+    "마켓컬리": "컬리",
+    "한국탄산화학": "한국탄산",
+    "유한산업": "유한에프앤디",
+    "코오롱엘에스아이": "코오롱글로벌",
+}
+PAGE8_LABEL = {"윤익스디티에스": "윤익스", "티에스케이가스": "티에스케이", "유한에프앤디": "유한에프앤디(구.유한산업)"}
+PAGE8_UNIT_NAME = "8페이지 단위"
+_PAGE8_TABLE = {"right": 22634747, "top": 2610322, "height": 10811943, "row": 417189}
+
+
+def page8_compares(year: int) -> bool:
+    return int(year) >= PAGE8_COMPARE_FROM
+
+
+def _page8_key(name: object) -> str:
+    """지점, 옛 상호, 법인 표기를 떼어 같은 거래처를 하나로 묶는다."""
+    folded = _fold_name(name)
+    for head in ("가스코아산", "가스텍"):
+        if folded.startswith(head):
+            return head
+    key = re.sub(r"\(.*?\)|주식회사|㈜", "", folded).strip(".")
+    return PAGE8_ALIAS.get(key, key) or folded
+
+
+@lru_cache(maxsize=8)
+def _page8_index(year: int, month: int) -> dict[str, dict[str, float]]:
+    index: dict[str, dict[str, float]] = {}
+    for name, gases in _client_bulk_index(int(year), int(month)).items():
+        bucket = index.setdefault(_page8_key(name), {})
+        for gas, kg in gases.items():
+            bucket[gas] = bucket.get(gas, 0.0) + kg
+    return index
+
+
+def page8_kg(year: int, month: int, client: str, product: str) -> float | None:
+    """묶은 거래처의 벌크 kg. 이름 중간만 같은 다른 업체는 넣지 않는다."""
+    name = str(client or "").strip()
+    gas = _CLIENT_GAS.get(product)
+    if not name or gas is None or "신규" in name or name in {"-", "—"}:
+        return None
+    key = _page8_key(name)
+    index = _page8_index(int(year), int(month))
+    if key in index:
+        return index[key].get(gas, 0.0)
+    if len(key) < 2:
+        return 0.0
+    return sum(gases.get(gas, 0.0) for other, gases in index.items() if other.startswith(key))
+
+
+def page8_compare_figures(year: int, month: int, product: str, client: str) -> tuple[str, str, str]:
+    """전전년 실적, 전년 실적, 증감."""
+    older = page8_kg(year - 2, month, client, product)
+    newer = page8_kg(year - 1, month, client, product)
+    if older is None or newer is None:
+        return "-", "-", "-"
+    return _fmt_int(older), _fmt_int(newer), _fmt_int(int(round(newer)) - int(round(older)))
+
+
+def page8_ranked(year: int, month: int) -> list[dict[str, str]]:
+    """품목별로 증감이 큰 거래처부터."""
+    older = _page8_index(int(year) - 2, int(month))
+    newer = _page8_index(int(year) - 1, int(month))
+    rows: list[dict[str, str]] = []
+    for product, floor in PAGE8_MIN_DIFF.items():
+        gas = _CLIENT_GAS[product]
+        diffs = [
+            (newer.get(key, {}).get(gas, 0.0) - older.get(key, {}).get(gas, 0.0), key)
+            for key in sorted(set(older) | set(newer))
+        ]
+        for diff, key in sorted(diffs, key=lambda item: -abs(item[0])):
+            if abs(diff) >= floor:
+                rows.append({"product": product, "client": PAGE8_LABEL.get(key, key), "budget": "", "note": ""})
+    return rows
+
+
+def _page8_is_compare(xml: str) -> bool:
+    table = re.search(r"<a:tbl\b.*?</a:tbl>", xml, flags=re.S)
+    rows = re.findall(r"<a:tr\b.*?</a:tr>", table.group(0), flags=re.S) if table else []
+    return len(rows) > 1 and "사유" in _row_cell_texts(rows[1])
+
+
+def page8_compare_rows(xml: str, year: int, month: int) -> list[dict[str, str]]:
+    """이미 비교표면 그 표를 읽는다. 예산표면 순위로 채우고, 증감 방향이 같은 사유만 옮긴다."""
+    found = _page8_rows_in(xml) if xml else []
+    if xml and _page8_is_compare(xml):
+        return [{**row, "budget": ""} for row in found]
+    notes: dict[tuple[str, str], tuple[bool, str]] = {}
+    for row in found:
+        actual = page8_kg(year - 2, month, row["client"], row["product"])
+        if actual is None or not row["note"]:
+            continue
+        planned_up = (_parse_int(row["budget"]) or 0) > actual
+        notes[(row["product"], _page8_key(row["client"]))] = (planned_up, row["note"])
+    ranked = page8_ranked(year, month)
+    for row in ranked:
+        kept = notes.get((row["product"], _page8_key(row["client"])))
+        if kept is None:
+            continue
+        delta = _parse_int(page8_compare_figures(year, month, row["product"], row["client"])[2]) or 0
+        if kept[0] == (delta > 0):
+            row["note"] = kept[1]
+    return ranked
+
+
+def read_page8_compare(year: int, month: int) -> list[dict[str, str]]:
+    path = proposal_path(year)
+    xml = ""
+    if path is not None and path.is_file():
+        try:
+            xml = zipfile.ZipFile(path).read("ppt/slides/slide8.xml").decode("utf-8")
+        except (OSError, KeyError, zipfile.BadZipFile):
+            xml = ""
+    return page8_compare_rows(xml, year, month)
+
+
+def _set_cell_paras(cell_xml: str, lines: list[str]) -> str:
+    """문단마다 한 줄씩 넣는다."""
+    seen = {"n": -1}
+
+    def repl(match: re.Match[str]) -> str:
+        seen["n"] += 1
+        return _set_cell_text(match.group(0), lines[seen["n"]] if seen["n"] < len(lines) else "")
+
+    return re.sub(r"<a:p>.*?</a:p>", repl, cell_xml, flags=re.S)
+
+
+def _page8_heads(title_row: str, head_row: str, year: int) -> tuple[str, str]:
+    title_row = _set_row_cells(title_row, [f"📊 {year - 1}년 실적 vs {year - 2}년 실적"])
+    labels = [["품목"], ["거래처명"], [f"{year - 2}년", "실적"], [f"{year - 1}년", "실적"], ["증감량"], ["사유"]]
+    cells = iter(labels)
+    head_row = re.sub(
+        r"<a:tc\b.*?</a:tc>",
+        lambda match: _set_cell_paras(match.group(0), next(cells, [""])),
+        head_row,
+        flags=re.S,
+    )
+    return title_row, head_row
+
+
+def _page8_title_and_unit(xml: str, year: int) -> str:
+    """제목은 실적 연도로 맞추고, 표 오른쪽 위에 단위를 한 번만 넣는다."""
+    yy = f"{(int(year) - 1) % 100:02d}"
+
+    def shape(match: re.Match[str]) -> str:
+        block = match.group(0)
+        if "거래선 증감사유" not in block:
+            return block
+        return _AT.sub(lambda t: t.group(1) + re.sub(r"^\d{2}(?=$|년)", yy, t.group(2)) + t.group(3), block)
+
+    xml = re.sub(r"<p:sp\b.*?</p:sp>", shape, xml, flags=re.S)
+    if f'name="{PAGE8_UNIT_NAME}"' in xml:
+        return xml
+    next_id = max((int(num) for num in re.findall(r'<p:cNvPr id="(\d+)"', xml)), default=1) + 1
+    width, height = 3000000, 400110
+    font = 'typeface="HY견고딕" panose="02030600000101010101" pitchFamily="18" charset="-127"'
+    box = (
+        f'<p:sp><p:nvSpPr><p:cNvPr id="{next_id}" name="{PAGE8_UNIT_NAME}"/><p:cNvSpPr txBox="1"/><p:nvPr/></p:nvSpPr>'
+        f'<p:spPr><a:xfrm><a:off x="{_PAGE8_TABLE["right"] - width}" y="{_PAGE8_TABLE["top"] - height - 40000}"/>'
+        f'<a:ext cx="{width}" cy="{height}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom><a:noFill/></p:spPr>'
+        '<p:txBody><a:bodyPr wrap="square" lIns="0" rIns="0" rtlCol="0" anchor="b"><a:noAutofit/></a:bodyPr><a:lstStyle/>'
+        '<a:p><a:pPr algn="r"/><a:r><a:rPr lang="ko-KR" altLang="en-US" sz="2000" b="1" dirty="0">'
+        f"<a:latin {font}/><a:ea {font}/></a:rPr><a:t>(단위 : kg)</a:t></a:r></a:p></p:txBody></p:sp>"
+    )
+    return xml.replace("</p:spTree>", box + "</p:spTree>", 1)
+
+
 def _row_cell_texts(row_xml: str) -> list[str]:
     cells = re.findall(r"<a:tc\b.*?</a:tc>", row_xml, flags=re.S)
     return ["".join(_para_texts(cell)).strip() for cell in cells]
@@ -1707,15 +1877,29 @@ def _apply_page8(xml: str, year: int, month: int, rows: list[dict]) -> str:
             continue
         grouped[product].append(row)
     built = [found[0].group(0), found[1].group(0)]
+    compare = page8_compares(year)
+    if compare:
+        built = list(_page8_heads(built[0], built[1], year))
+        used = sum(int(num) for num in re.findall(r'<a:tr h="(\d+)"', "".join(built)))
+        count = max(sum(len(items) for items in grouped.values()), 1)
+        # 행이 늘어도 표가 슬라이드 아래로 넘치지 않게 한다.
+        height = max(min(_PAGE8_TABLE["row"], (_PAGE8_TABLE["height"] - used) // count), 270000)
+        head = re.sub(r'<a:tr h="\d+"', f'<a:tr h="{height}"', head, count=1)
+        cont = re.sub(r'<a:tr h="\d+"', f'<a:tr h="{height}"', cont, count=1)
     for product, items in grouped.items():
         if not items:
             continue
         for index, item in enumerate(items):
             sample = head if index == 0 else cont
             row_xml = _span_row(sample, len(items)) if index == 0 else sample
-            actual_txt, budget_txt, delta_txt = page8_figures(
-                year, month, product, str(item.get("client") or ""), str(item.get("budget") or "")
-            )
+            if compare:
+                actual_txt, budget_txt, delta_txt = page8_compare_figures(
+                    year, month, product, str(item.get("client") or "")
+                )
+            else:
+                actual_txt, budget_txt, delta_txt = page8_figures(
+                    year, month, product, str(item.get("client") or ""), str(item.get("budget") or "")
+                )
             delta_n = _parse_int(delta_txt)
             row_xml = _set_row_cells(
                 row_xml,
@@ -1730,7 +1914,8 @@ def _apply_page8(xml: str, year: int, month: int, rows: list[dict]) -> str:
             )
             built.append(_paint_delta(row_xml, delta_n is not None and delta_n < 0))
     new_table = table[: found[0].start()] + "".join(built) + table[found[-1].end() :]
-    return xml[: table_match.start()] + new_table + xml[table_match.end() :]
+    xml = xml[: table_match.start()] + new_table + xml[table_match.end() :]
+    return _page8_title_and_unit(xml, year) if compare else xml
 
 
 def _blank_cell(text: str) -> str:
@@ -2529,6 +2714,8 @@ def save_page(
         xml = _update_tables(xml, [_slide7_cells(year, month, ton_targets)])
         xml = _apply_bulk_plan(xml, year, month, ton_targets, bulk_lines)
     elif page == 8:
+        if page8_rows is None and page8_compares(year):
+            page8_rows = page8_compare_rows(xml, year, month)
         if page8_rows is not None:
             xml = _apply_page8(xml, year, month, page8_rows)
         else:
@@ -2689,6 +2876,58 @@ def _edit_page8(year: int, month: int, product: str, rows: list[dict[str, str]])
         nxt = max((item["id"] for item in items), default=0) + 1
         items.append({"id": nxt, "client": "", "budget": "", "note": ""})
         st.rerun(scope="fragment")
+    return kept
+
+
+def _edit_page8_compare(year: int, month: int) -> list[dict[str, str]]:
+    """27년 사업계획부터. 거래처와 사유만 고치고 실적과 증감은 매출에서 집계한다."""
+    st.caption("증감이 큰 순입니다. 거래처와 사유를 고치고 줄을 넣거나 뺄 수 있고, 실적과 증감은 매출에서 집계됩니다. 단위는 kg입니다.")
+    store = f"bppt_p8v_{year}"
+    if store not in st.session_state:
+        st.session_state[store] = [
+            {"id": index, **row} for index, row in enumerate(read_page8_compare(year, month), start=1)
+        ]
+    items = st.session_state[store]
+    if st.button("증감 큰 순으로 다시 채우기", key=f"bppt_p8vfill_{year}"):
+        notes = {(item["product"], _page8_key(item["client"])): item["note"] for item in items}
+        first = max((item["id"] for item in items), default=0) + 1
+        st.session_state[store] = [
+            {"id": index, **row, "note": notes.get((row["product"], _page8_key(row["client"])), "")}
+            for index, row in enumerate(page8_ranked(year, month), start=first)
+        ]
+        st.rerun(scope="fragment")
+    widths = [2.1, 1.5, 1.5, 1.4, 2.2, 0.7]
+    heads = ("거래처", f"{year - 2} 실적", f"{year - 1} 실적", "증감", "사유")
+    for col, label in zip(st.columns(widths), heads, strict=False):
+        col.markdown(f"**{label}**")
+    kept: list[dict[str, str]] = []
+    for product in PAGE8_PRODUCTS:
+        st.markdown(f"**{product}**")
+        for item in [row for row in items if row["product"] == product]:
+            client_key = f"bppt_p8vc_{year}_{item['id']}"
+            note_key = f"bppt_p8vn_{year}_{item['id']}"
+            if client_key not in st.session_state:
+                st.session_state[client_key] = item["client"]
+            if note_key not in st.session_state:
+                st.session_state[note_key] = item["note"]
+            client_col, older_col, newer_col, delta_col, note_col, delete_col = st.columns(widths)
+            client_col.text_input("거래처", key=client_key, label_visibility="collapsed")
+            note_col.text_input("사유", key=note_key, label_visibility="collapsed")
+            item["client"] = str(st.session_state.get(client_key) or "").strip()
+            item["note"] = str(st.session_state.get(note_key) or "").strip()
+            older_txt, newer_txt, delta_txt = page8_compare_figures(year, month, product, item["client"])
+            older_col.markdown(older_txt)
+            newer_col.markdown(newer_txt)
+            delta_col.markdown(delta_txt)
+            if delete_col.button("삭제", key=f"bppt_p8vdel_{year}_{item['id']}"):
+                st.session_state[store] = [row for row in items if row["id"] != item["id"]]
+                st.rerun(scope="fragment")
+            if item["client"]:
+                kept.append({"product": product, "client": item["client"], "budget": "", "note": item["note"]})
+        if st.button("거래처 추가", key=f"bppt_p8vadd_{product}_{year}"):
+            nxt = max((item["id"] for item in items), default=0) + 1
+            items.append({"id": nxt, "product": product, "client": "", "budget": "", "note": ""})
+            st.rerun(scope="fragment")
     return kept
 
 
@@ -3307,6 +3546,8 @@ def render_biz_proposal_tab(_sales_df: pd.DataFrame | None = None) -> None:
                 bulk_now = [_tune_bulk_line(line, year, pct) for line in read_bulk_lines(year)]
                 st.markdown(f"**{year}년 벌크운영 계획**")
                 bulk_lines = _edit_lines(year, "bulk", bulk_now, page=7)
+            elif page == 8 and page8_compares(year):
+                page8_rows = _edit_page8_compare(year, month)
             elif page == 8:
                 st.caption("거래처를 넣으면 그 해 실적이 집계됩니다. 예상과 비고는 비워 둘 수 있고, 증감량은 예상이 있으면 예상에서 실적을 뺀 값입니다.")
                 loaded = read_page8_rows(year)
