@@ -1605,8 +1605,8 @@ def page8_figures(year: int, month: int, product: str, client: str, budget_text:
     return actual_txt, budget_txt, delta_txt
 
 
-# 8페이지 실적 비교(27년 사업계획부터). 전전년 실적과 전년 실적의 증감이 큰 순이다.
-PAGE8_COMPARE_FROM = 2027
+# 8페이지 실적 비교. 탭 기본 연도인 2026은 25년·26년 실적, 그 다음 해부터는 전전년·전년 실적이다.
+PAGE8_COMPARE_FROM = 2026
 PAGE8_MIN_DIFF = {"LO2": 100_000, "LN2": 100_000, "LAR": 100_000, "LCO2": 1_000_000}
 PAGE8_ALIAS = {
     "마켓컬리": "컬리",
@@ -1621,6 +1621,12 @@ _PAGE8_TABLE = {"right": 22634747, "top": 2610322, "height": 10811943, "row": 41
 
 def page8_compares(year: int) -> bool:
     return int(year) >= PAGE8_COMPARE_FROM
+
+
+def page8_years(year: int) -> tuple[int, int]:
+    """비교하는 두 실적 연도. 2026년 화면은 아직 26년 실적을 본다."""
+    newer = 2026 if int(year) == 2026 else int(year) - 1
+    return newer - 1, newer
 
 
 def _page8_key(name: object) -> str:
@@ -1659,9 +1665,10 @@ def page8_kg(year: int, month: int, client: str, product: str) -> float | None:
 
 
 def page8_compare_figures(year: int, month: int, product: str, client: str) -> tuple[str, str, str]:
-    """전전년 실적, 전년 실적, 증감."""
-    older = page8_kg(year - 2, month, client, product)
-    newer = page8_kg(year - 1, month, client, product)
+    """앞 해 실적, 뒷 해 실적, 증감."""
+    old_year, new_year = page8_years(year)
+    older = page8_kg(old_year, month, client, product)
+    newer = page8_kg(new_year, month, client, product)
     if older is None or newer is None:
         return "-", "-", "-"
     return _fmt_int(older), _fmt_int(newer), _fmt_int(int(round(newer)) - int(round(older)))
@@ -1669,8 +1676,9 @@ def page8_compare_figures(year: int, month: int, product: str, client: str) -> t
 
 def page8_ranked(year: int, month: int) -> list[dict[str, str]]:
     """품목별로 증감이 큰 거래처부터."""
-    older = _page8_index(int(year) - 2, int(month))
-    newer = _page8_index(int(year) - 1, int(month))
+    old_year, new_year = page8_years(year)
+    older = _page8_index(old_year, int(month))
+    newer = _page8_index(new_year, int(month))
     rows: list[dict[str, str]] = []
     for product, floor in PAGE8_MIN_DIFF.items():
         gas = _CLIENT_GAS[product]
@@ -1697,7 +1705,7 @@ def page8_compare_rows(xml: str, year: int, month: int) -> list[dict[str, str]]:
         return [{**row, "budget": ""} for row in found]
     notes: dict[tuple[str, str], tuple[bool, str]] = {}
     for row in found:
-        actual = page8_kg(year - 2, month, row["client"], row["product"])
+        actual = page8_kg(page8_years(year)[0], month, row["client"], row["product"])
         if actual is None or not row["note"]:
             continue
         planned_up = (_parse_int(row["budget"]) or 0) > actual
@@ -1736,8 +1744,9 @@ def _set_cell_paras(cell_xml: str, lines: list[str]) -> str:
 
 
 def _page8_heads(title_row: str, head_row: str, year: int) -> tuple[str, str]:
-    title_row = _set_row_cells(title_row, [f"📊 {year - 1}년 실적 vs {year - 2}년 실적"])
-    labels = [["품목"], ["거래처명"], [f"{year - 2}년", "실적"], [f"{year - 1}년", "실적"], ["증감량"], ["사유"]]
+    old_year, new_year = page8_years(year)
+    title_row = _set_row_cells(title_row, [f"📊 {new_year}년 실적 vs {old_year}년 실적"])
+    labels = [["품목"], ["거래처명"], [f"{old_year}년", "실적"], [f"{new_year}년", "실적"], ["증감량"], ["사유"]]
     cells = iter(labels)
     head_row = re.sub(
         r"<a:tc\b.*?</a:tc>",
@@ -1750,7 +1759,7 @@ def _page8_heads(title_row: str, head_row: str, year: int) -> tuple[str, str]:
 
 def _page8_title_and_unit(xml: str, year: int) -> str:
     """제목은 실적 연도로 맞추고, 표 오른쪽 위에 단위를 한 번만 넣는다."""
-    yy = f"{(int(year) - 1) % 100:02d}"
+    yy = f"{page8_years(year)[1] % 100:02d}"
 
     def shape(match: re.Match[str]) -> str:
         block = match.group(0)
@@ -2880,7 +2889,7 @@ def _edit_page8(year: int, month: int, product: str, rows: list[dict[str, str]])
 
 
 def _edit_page8_compare(year: int, month: int) -> list[dict[str, str]]:
-    """27년 사업계획부터. 거래처와 사유만 고치고 실적과 증감은 매출에서 집계한다."""
+    """거래처와 사유만 고치고, 실적과 증감은 매출에서 집계한다."""
     st.caption("증감이 큰 순입니다. 거래처와 사유를 고치고 줄을 넣거나 뺄 수 있고, 실적과 증감은 매출에서 집계됩니다. 단위는 kg입니다.")
     store = f"bppt_p8v_{year}"
     if store not in st.session_state:
@@ -2897,7 +2906,8 @@ def _edit_page8_compare(year: int, month: int) -> list[dict[str, str]]:
         ]
         st.rerun(scope="fragment")
     widths = [2.1, 1.5, 1.5, 1.4, 2.2, 0.7]
-    heads = ("거래처", f"{year - 2} 실적", f"{year - 1} 실적", "증감", "사유")
+    old_year, new_year = page8_years(year)
+    heads = ("거래처", f"{old_year} 실적", f"{new_year} 실적", "증감", "사유")
     for col, label in zip(st.columns(widths), heads, strict=False):
         col.markdown(f"**{label}**")
     kept: list[dict[str, str]] = []
