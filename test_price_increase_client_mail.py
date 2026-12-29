@@ -29,6 +29,8 @@ from price_increase_tab import (
     hold_letter_preview_fields,
     bulk_custom_extra_attachments,
     bulk_custom_mail_payload,
+    bulk_letter_choice_payload,
+    bulk_letter_pdf_ready,
     join_recipient_emails,
     merge_keep_manual_emails,
     remove_email_addr,
@@ -2484,4 +2486,36 @@ def test_single_compose_can_hand_mail_to_bulk_send():
     assert "개별 발송 내용 일괄 전송" in bulk
     assert "extra_attachments=custom_extra" in bulk
     assert bulk.index("_render_bulk_single_mail_preview") < bulk.index("담당자 (필수)")
+    assert "_render_bulk_letter_attach" in bulk
+    assert bulk.index("_render_bulk_letter_attach") < bulk.index("담당자 (필수)")
+    assert "공문 PDF 첨부" in src
+    assert "첨부할 공문을 지정하세요" in src
+    assert "공문 PDF 파일" in src
+    assert "letter_pick.get(\"attach_letter\")" in bulk
     assert '_pi_click_inner_tab("일괄발송"' in src
+
+
+def test_bulk_letter_pdf_needs_a_designated_letter_or_file():
+    letters = [
+        {
+            "label": "수소솟테이지 공문 · 수소시장 수급 불균형의 대한 안내의 건",
+            "title": "수소시장 수급 불균형의 대한 안내의 건",
+            "body": "1. 안내 본문",
+        }
+    ]
+    chosen = bulk_letter_choice_payload(
+        "수소솟테이지 공문 · 수소시장 수급 불균형의 대한 안내의 건",
+        letters,
+        fallback_title="제품가격 조정의 건",
+        fallback_body="기본 본문",
+    )
+    assert chosen["letter_title"] == "수소시장 수급 불균형의 대한 안내의 건"
+    assert chosen["letter_body"] == "1. 안내 본문"
+    typed = bulk_letter_choice_payload("직접 적은 공문", letters)
+    assert typed["letter_title"] == "직접 적은 공문"
+    empty = bulk_letter_choice_payload("", letters, fallback_title="제품가격 조정의 건")
+    assert empty["letter_label"] == ""
+    assert bulk_letter_pdf_ready(attach_letter=False) is True
+    assert bulk_letter_pdf_ready(attach_letter=True) is False
+    assert bulk_letter_pdf_ready(attach_letter=True, letter_label=chosen["letter_label"]) is True
+    assert bulk_letter_pdf_ready(attach_letter=True, uploaded_bytes=b"%PDF-1") is True
