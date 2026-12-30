@@ -13554,7 +13554,7 @@ def render_tab3_dataframe_table(
             )
         styled = styled.apply(
             lambda col: (
-                ["border-right:2px solid #CBD5E1;background-color:#FAFAFA;"] * len(col)
+                ["font-weight:700;background-color:#FAFAFA;color:#0F172A;border-right:2px solid #CBD5E1;"] * len(col)
                 if col.name == "품목명"
                 else [""] * len(col)
             ),
