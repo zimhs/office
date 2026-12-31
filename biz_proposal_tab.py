@@ -3408,21 +3408,8 @@ def _refresh_previews(specs: list[dict]) -> None:
             tokens[int(spec["page"])] = _preview_token([spec])
         st.session_state["_bppt_preview_error"] = f"미리보기를 만들지 못했습니다. {exc}"
     st.session_state["_bppt_page_tokens"] = tokens
-    from streamlit.runtime.scriptrunner_utils.script_run_context import (
-        ThreadState,
-        get_script_run_ctx,
-    )
-
-    ctx = get_script_run_ctx()
-    queue = list(getattr(ctx, "fragment_ids_this_run", None) or [])
-    try:
-        frag_id = ThreadState.get().fragment_id
-    except Exception:
-        frag_id = None
-    # 바깥 탭 조각이 이 탭을 그리는 중이면 fragment id가 큐에 없다.
-    if frag_id and frag_id in queue:
-        st.rerun(scope="fragment")
-    st.rerun()
+    # 미리보기는 같은 실행에서 바로 보여 준다. 앱 전체를 다시 그리면
+    # 저장한 페이지의 스크롤과 수정 위치가 처음으로 돌아간다.
 
 
 def _show_page_preview(page: int) -> None:
@@ -3641,8 +3628,6 @@ def render_biz_proposal_tab(_sales_df: pd.DataFrame | None = None) -> None:
                     st.error(str(exc))
                 except Exception as exc:
                     st.error(f"{page}페이지 저장 오류: {exc}")
-        with view_col:
-            _show_page_preview(page)
         preview_specs.append(
             {
                 "page": page,
@@ -3672,5 +3657,7 @@ def render_biz_proposal_tab(_sales_df: pd.DataFrame | None = None) -> None:
                 ),
             }
         )
-    if preview_specs:
-        _refresh_previews(preview_specs)
+        with view_col:
+            # 고친 내용을 먼저 미리보기에 넣고, 그 그림을 같은 화면에 둔다.
+            _refresh_previews(preview_specs)
+            _show_page_preview(page)
