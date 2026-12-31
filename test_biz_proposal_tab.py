@@ -378,15 +378,9 @@ def test_page1_year_comes_back_from_the_original_slide():
     shutil.rmtree(root)
 
 
-def test_preview_refresh_reruns_the_app_when_the_outer_tab_is_running():
+def test_preview_refresh_keeps_the_saved_page_in_place():
     from contextlib import nullcontext
     from unittest.mock import patch
-
-    class _Ctx:
-        fragment_ids_this_run = ["outer-tab-fragment"]
-
-    class _Thread:
-        fragment_id = "proposal-fragment"
 
     calls = []
 
@@ -402,17 +396,15 @@ def test_preview_refresh_reruns_the_app_when_the_outer_tab_is_running():
         patch("pathlib.Path.mkdir", side_effect=OSError("skip")),
         patch.object(bp, "_refresh_one_page", lambda spec: None),
         patch.object(bp, "_preview_token", lambda specs: "tok"),
-        patch(
-            "streamlit.runtime.scriptrunner_utils.script_run_context.get_script_run_ctx",
-            return_value=_Ctx(),
-        ),
-        patch(
-            "streamlit.runtime.scriptrunner_utils.script_run_context.ThreadState.get",
-            return_value=_Thread(),
-        ),
     ):
         bp._refresh_previews([{"page": 1}])
-    assert calls == [{}]
+    assert calls == []
+    assert state["_bppt_page_tokens"][1] == "tok"
+    src = Path("biz_proposal_tab.py").read_text(encoding="utf-8")
+    render = src[src.find("def render_biz_proposal_tab") :]
+    assert render.find("_refresh_previews(preview_specs)") < render.find("_show_page_preview(page)")
+    refresh = src[src.find("def _refresh_previews") : src.find("def _show_page_preview")]
+    assert "st.rerun" not in refresh
 
 
 def test_only_the_open_page_is_reread():
@@ -912,6 +904,7 @@ if __name__ == "__main__":
     test_slide4_story_rates_follow_the_right_table()
     test_page4_story_links_the_table_and_keeps_added_lines()
     test_page1_year_comes_back_from_the_original_slide()
+    test_preview_refresh_keeps_the_saved_page_in_place()
     test_only_the_open_page_is_reread()
     test_preview_deck_updates_a_copy_and_leaves_the_saved_file()
     print("ok")
